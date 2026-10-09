@@ -30,18 +30,12 @@ from datasets.kinetics import build_training_dataset
 # assert timm.__version__ == "0.3.2" # version check
 from timm.models.layers import trunc_normal_
 from timm.models import create_model
-import utils.misc as misc
-from utils.pos_embed import interpolate_pos_embed_ori as interpolate_pos_embed
-from utils.misc import NativeScalerWithGradNormCount as NativeScaler
+import util.misc as misc
+from util.misc import NativeScalerWithGradNormCount as NativeScaler
 
 
 from engine_finetune_clip import train_one_epoch, evaluate
 from engine_finetune_clip import merge, final_test
-import model
-import model.vit_image as vit_image
-import model.vit_video as vit_video
-import model.Classifier as Classifier
-from open_clip_custom.src.open_clip import factory
 from CLIP_custom.clip import clip as clip
 
 def convert_weights(model: nn.Module):
@@ -197,6 +191,10 @@ def get_args_parser():
     parser.add_argument('--vpt_num', default=8, type=int, help='number of VPT prompts')
     parser.add_argument('--protune', default=False, help='whether activate Pro-Tuning')
     parser.add_argument('--fulltune', default=False, action='store_true', help='full finetune model')
+    parser.add_argument('--save_freq', default=25, type=int, help='save a checkpoint every N epochs and at the end')
+    parser.add_argument('--adapter', default='w-adapter', choices=['w-adapter', 'dualpath-paper'],
+                        help="'w-adapter': released code (5 adapters per block, bottleneck 192); "
+                             "'dualpath-paper': paper Eq. 7/9 (4 adapters per block, bottleneck 128)")
     parser.add_argument('--inception', default=False, action='store_true', help='whether use INCPETION mean and std'
                                                                                 '(for Jx provided IN-21K pretrain')
 
@@ -327,7 +325,7 @@ def main(args):
     )
 
     num_frame = int(args.num_frames / 16) + 8
-    model, preprocess = clip.load("ViT-B/16", device=device, num_classes=args.nb_classes, num_frame=num_frame)
+    model, preprocess = clip.load("ViT-B/16", device=device, num_classes=args.nb_classes, num_frame=num_frame, adapter=args.adapter)
 
     if args.fulltune:
         for name, p in model.named_parameters():
@@ -376,12 +374,13 @@ def main(args):
     if args.eval:
         preds_file = os.path.join(args.output_dir, str(global_rank) + '.txt')
         test_stats = final_test(data_loader=data_loader_test, model=model, device=device, file=preds_file, args=args)
-        torch.distributed.barrier()
+        if args.distributed:
+            torch.distributed.barrier()
         if global_rank == 0:
             print("Start merging results...")
             final_top1, final_top5 = merge(args.output_dir, num_tasks, is_hmdb=args.data_set == 'HMDB51')
             print(f"Accuracy of the network on the {len(dataset_test)} test videos: Top-1: {final_top1:.2f}%, Top-5: {final_top5:.2f}%")
-            log_stats = {'Final top-1': final_top1, 'Final Top-5': final_top1}
+            log_stats = {'Final top-1': final_top1, 'Final Top-5': final_top5}
             if args.output_dir and misc.is_main_process():
                 with open(os.path.join(args.output_dir, "log.txt"), mode="a", encoding="utf-8") as f:
                     f.write(json.dumps(log_stats) + "\n")
@@ -399,8 +398,10 @@ def main(args):
             max_norm=None,
             log_writer=log_writer,
             args=args
+        )
 
-        if args.output_dir:
+        # a checkpoint holds the full CLIP weights (~600 MB), so keep only a few of them
+        if args.output_dir and ((epoch + 1) % args.save_freq == 0 or epoch + 1 == args.epochs):
             misc.save_model(
                 args=args, model=model, model_without_ddp=model_without_ddp, optimizer=optimizer,
                 loss_scaler=loss_scaler, epoch=epoch)
@@ -428,7 +429,8 @@ def main(args):
 
     preds_file = os.path.join(args.output_dir, str(global_rank) + '.txt')
     test_stats = final_test(data_loader_test, model, device, preds_file, args)
-    torch.distributed.barrier()
+    if args.distributed:
+        torch.distributed.barrier()
     if global_rank == 0:
         print("Start merging results...")
         final_top1, final_top5 = merge(args.output_dir, num_tasks, is_hmdb=args.data_set == 'HMDB51')

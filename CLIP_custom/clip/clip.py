@@ -92,7 +92,7 @@ def available_models() -> List[str]:
 
 
 def load(name: str, device: Union[str, torch.device] = "cuda" if torch.cuda.is_available() else "cpu", 
-        jit: bool = False, download_root: str = None, num_classes: int = 400, num_frame: int = 9):
+        jit: bool = False, download_root: str = None, num_classes: int = 400, num_frame: int = 9, adapter: str = 'w-adapter'):
     """Load a CLIP model
 
     Parameters
@@ -139,7 +139,7 @@ def load(name: str, device: Union[str, torch.device] = "cuda" if torch.cuda.is_a
     if not jit:
         num_class = num_classes
         num_frames = num_frame
-        model = build_model(state_dict or model.state_dict(), num_class, num_frame=num_frames).to(device)
+        model = build_model(state_dict or model.state_dict(), num_class, num_frame=num_frames, adapter=adapter).to(device)
         if str(device) == "cpu":
             model.float()
         return model, _transform(model.visual.input_resolution)

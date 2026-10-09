@@ -302,6 +302,12 @@ class ResidualAttentionBlock(nn.Module):
             self.t_adapter_attn = Adapter(d_model=d_model, bottleneck=int(0.25 * d_model), dropout=0.1, adapter_layernorm_option=None)
             self.s_adapter_mlp = Adapter(d_model=d_model, bottleneck=int(0.25 * d_model), dropout=0.1, adapter_layernorm_option=None)
             self.t_adapter_mlp = Adapter(d_model=d_model, bottleneck=int(0.25 * d_model), dropout=0.1, adapter_layernorm_option=None)
+        elif self.adapter == 'dualpath-paper':
+            # paper configuration: parallel adapters in the spatial path (Eq. 7), serial adapters in the temporal path (Eq. 9)
+            self.s_adapter_attn = Adapter(d_model=d_model, bottleneck=128, dropout=0.1, adapter_layernorm_option=None)
+            self.t_adapter_attn = Adapter(d_model=d_model, bottleneck=128, dropout=0.1, adapter_layernorm_option=None)
+            self.s_adapter_mlp = Adapter(d_model=d_model, bottleneck=128, dropout=0.1, adapter_layernorm_option=None)
+            self.t_adapter_mlp = Adapter(d_model=d_model, bottleneck=128, dropout=0.1, adapter_layernorm_option=None)
 
     def attention(self, x: torch.Tensor):
         self.attn_mask = self.attn_mask.to(dtype=x.dtype, device=x.device) if self.attn_mask is not None else None
@@ -340,6 +346,27 @@ class ResidualAttentionBlock(nn.Module):
             x_s = self.mlp(x_s) + x_s_mlp + x_s_residual2
             x = torch.cat([x_t.reshape(N, B, -1, D), x_s.reshape(N, B, -1, D)], dim=2).reshape(N, -1, D)
             return x
+        elif self.adapter == 'dualpath-paper':
+            T = self.num_frames
+            Ts = 8
+            Tt = int(T - Ts)
+            B, N, D = int(x.shape[1] / (T)), x.shape[0], x.shape[2]
+            x = x.reshape(N, B, T, D)
+            h_t = x[:, :, 0:Tt, :].reshape(N, -1, D)  # [N+1, B*Tt, D]
+            h_s = x[:, :, Tt:, :].reshape(N, -1, D)   # [N+1, B*Ts, D]
+
+            # temporal path, Eq. 9
+            z_t = h_t + self.t_adapter_attn(self.attention(self.ln_1(h_t)))
+            h_t = z_t + self.t_adapter_mlp(self.mlp(self.ln_2(z_t)))
+
+            # spatial path, Eq. 7
+            n_s = self.ln_1(h_s)
+            z_s = h_s + self.attention(n_s) + self.s_adapter_attn(n_s)
+            n_s = self.ln_2(z_s)
+            h_s = z_s + self.mlp(n_s) + self.s_adapter_mlp(n_s)
+
+            x = torch.cat([h_t.reshape(N, B, -1, D), h_s.reshape(N, B, -1, D)], dim=2).reshape(N, -1, D)
+            return x
 
 
 class Transformer(nn.Module):
@@ -358,7 +385,6 @@ class Transformer(nn.Module):
 class VisionTransformer(nn.Module):
     def __init__(self,
                 input_resolution: int,
-        x = self.ln_post(x[:, 0, :])
                 patch_size: int,
                 width: int,
                 layers: int,
@@ -369,7 +395,7 @@ class VisionTransformer(nn.Module):
                 adapter: str = 'w-adapter',
                 ):
         super().__init__()
-        adapter_list = [None, 'w-adapter', 'protuning', 'vpt', 'st-adapter', 'adaptformer', 'aim']
+        adapter_list = [None, 'w-adapter', 'dualpath-paper', 'protuning', 'vpt', 'st-adapter', 'adaptformer', 'aim']
         if adapter not in adapter_list:
             raise ValueError("Warning: Check adapt method!")
         self.input_resolution = input_resolution
@@ -403,6 +429,7 @@ class VisionTransformer(nn.Module):
         # trunc_normal_(self.head.weight, std=.02)
 
         self.adapter = adapter
+        self.dual_path = adapter in ('w-adapter', 'dualpath-paper')
         self.num_frames = num_frame
 
         self.temporal_positional_embedding = TemporalPositionalEmbedding(width)
@@ -414,7 +441,7 @@ class VisionTransformer(nn.Module):
         x = x.reshape(x.shape[0], x.shape[1], -1)  # shape = [*, width, grid ** 2]
         x = x.permute(0, 2, 1)  # shape = [*, grid ** 2, width]
         x = torch.cat([self.class_embedding.to(x.dtype) + torch.zeros(x.shape[0], 1, x.shape[-1], dtype=x.dtype, device=x.device), x], dim=1)  # shape = [*, grid ** 2 + 1, width]
-        if self.adapter == 'w-adapter':
+        if self.dual_path:
             GB, N, D = x.shape
             Ts = 8
             Tt = int(self.num_frames - 8)
@@ -437,15 +464,8 @@ class VisionTransformer(nn.Module):
         if self.proj is not None:
             x = x @ self.proj
 
-        if self.adapter == 'w-adapter':
+        if self.dual_path:
             x = x.reshape(-1, Ts + Tt, x.shape[-1])
-
-            x_temp = x_temp.reshape(-1, Ts + Tt, x_temp.shape[1], x_temp.shape[-1]) # [B, T, N, D]
-            x_temp = x_temp[:, 0:Tt, :, :].reshape(-1, x_temp.shape[2], x_temp.shape[-1])  # [B * Tt, N, D]
-            cls_t = x[:, 0:Tt, :].reshape(-1, 1, cls_t.shape[-1])   # [B * Tt, D]
-            attn_t = torch.bmm(x_temp, cls_t.permute(0, 2, 1)).reshape(-1, Tt, x_temp.shape[1])  # [B * Tt, N]
-            attn_t = attn_t.reshape(-1, Tt, int(math.sqrt(attn_t.shape[1])), int(math.sqrt(attn_t.shape[1])))
-
             x = torch.cat([x[:, 0:Tt, :].mean(1), x[:, Tt:, :].mean(1)], dim = -1)
         else:
             x = x.mean(1)
@@ -469,7 +489,8 @@ class CLIP(nn.Module):
                  transformer_heads: int,
                  transformer_layers: int,
                  num_class: int,
-                 num_frame: int
+                 num_frame: int,
+                 adapter: str = 'w-adapter'
                  ):
         super().__init__()
 
@@ -495,6 +516,7 @@ class CLIP(nn.Module):
                 output_dim=embed_dim,
                 num_class=num_class,
                 num_frame=num_frame,
+                adapter=adapter,
             )
 
         self.transformer = Transformer(
@@ -615,7 +637,7 @@ def convert_weights(model: nn.Module):
     model.apply(_convert_weights_to_fp16)
 
 
-def build_model(state_dict: dict, num_class: int, num_frame: int):
+def build_model(state_dict: dict, num_class: int, num_frame: int, adapter: str = 'w-adapter'):
     vit = "visual.proj" in state_dict
 
     if vit:
@@ -644,7 +666,7 @@ def build_model(state_dict: dict, num_class: int, num_frame: int):
         embed_dim,
         image_resolution, vision_layers, vision_width, vision_patch_size,
         context_length, vocab_size, transformer_width, transformer_heads, transformer_layers,
-        num_class=num_class, num_frame=num_frame
+        num_class=num_class, num_frame=num_frame, adapter=adapter
     )
 
     for key in ["input_resolution", "context_length", "vocab_size"]:

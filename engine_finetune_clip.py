@@ -21,8 +21,8 @@ import torch.distributed as dist
 from timm.data import Mixup
 from timm.utils import accuracy
 
-import utils.misc as misc
-import utils.lr_sched as lr_sched
+import util.misc as misc
+import util.lr_sched as lr_sched
 from torchvision import transforms
 import cv2
 from PIL import Image
@@ -93,7 +93,6 @@ def train_one_epoch(model: torch.nn.Module, criterion: torch.nn.Module,
                 output = model.module.encode_image(samples)
             else:
                 output = model.encode_image(samples)
-            output = output.squeeze()
             loss = criterion(output, targets)
 
         loss_value = loss.item()
@@ -147,7 +146,6 @@ def evaluate(data_loader, model, device):
     for batch in metric_logger.log_every(data_loader, 100, header):
         images = batch[0]
         target = batch[1]  # TODO: check why default use -1
-        images = images.squeeze()
         batch_size, in_channels, num_frames, frame_size, _ = images.shape
         block_width = 4
         num_temporal_frame = int(num_frames / (block_width ** 2))
@@ -183,7 +181,6 @@ def evaluate(data_loader, model, device):
                 output = model.module.encode_image(images)
             else:
                 output = model.encode_image(images)
-            output = output.squeeze()
             loss = criterion(output, target)
 
         acc1, acc5 = accuracy(output, target, topk=(1, 5))
@@ -301,7 +298,7 @@ def merge(eval_path, num_tasks, is_hmdb=False):
             label = line.split(']')[1].split(' ')[1]
             chunk_nb = line.split(']')[1].split(' ')[2]
             split_nb = line.split(']')[1].split(' ')[3]
-            data = np.fromstring(line.split('[')[1].split(']')[0], dtype=np.float, sep=',')
+            data = np.fromstring(line.split('[')[1].split(']')[0], dtype=float, sep=',')
             if not name in dict_feats:
                 dict_feats[name] = []
                 dict_label[name] = 0

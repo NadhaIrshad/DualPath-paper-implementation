@@ -179,6 +179,9 @@ class VideoClsDataset(Dataset):
                                 # / (self.test_num_segment - 1), 0)
             temporal_start = int(chunk_nb * temporal_step)
             spatial_start = int(split_nb * spatial_step)
+            if self.test_num_crop == 1:
+                # a single spatial view is the centre crop (the formula above would give the left/top edge)
+                spatial_start = int((max(buffer.shape[1], buffer.shape[2]) - self.short_side_size) / 2)
             if buffer.shape[1] >= buffer.shape[2]:
                 buffer = buffer[temporal_start:temporal_start + self.clip_len, \
                        spatial_start:spatial_start + self.short_side_size, :, :]
