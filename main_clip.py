@@ -192,9 +192,16 @@ def get_args_parser():
     parser.add_argument('--protune', default=False, help='whether activate Pro-Tuning')
     parser.add_argument('--fulltune', default=False, action='store_true', help='full finetune model')
     parser.add_argument('--save_freq', default=25, type=int, help='save a checkpoint every N epochs and at the end')
-    parser.add_argument('--adapter', default='w-adapter', choices=['w-adapter', 'dualpath-paper'],
+    parser.add_argument('--adapter', default='w-adapter', choices=['w-adapter', 'dualpath-paper', 'dualpath-res'],
                         help="'w-adapter': released code (5 adapters per block, bottleneck 192); "
-                             "'dualpath-paper': paper Eq. 7/9 (4 adapters per block, bottleneck 128)")
+                             "'dualpath-paper': paper Eq. 7/9 (4 adapters per block, bottleneck 128); "
+                             "'dualpath-res': as 'dualpath-paper', with a skip connection around the temporal-path adapters")
+    parser.add_argument('--temporal_pos', default='code', choices=['code', 'clip', 'clip+sin'],
+                        help="positional encoding of the temporal path. 'code': released code (full-size sine/cosine + "
+                             "randomly initialised learnable embedding); 'clip': learnable embedding initialised from CLIP's; "
+                             "'clip+sin': as 'clip', plus the sine/cosine times a learnable scale")
+    parser.add_argument('--sin_scale', default=0.05, type=float,
+                        help="starting value of the learnable sine/cosine scale for --temporal_pos clip+sin")
     parser.add_argument('--inception', default=False, action='store_true', help='whether use INCPETION mean and std'
                                                                                 '(for Jx provided IN-21K pretrain')
 
@@ -325,7 +332,8 @@ def main(args):
     )
 
     num_frame = int(args.num_frames / 16) + 8
-    model, preprocess = clip.load("ViT-B/16", device=device, num_classes=args.nb_classes, num_frame=num_frame, adapter=args.adapter)
+    model, preprocess = clip.load("ViT-B/16", device=device, num_classes=args.nb_classes, num_frame=num_frame, adapter=args.adapter,
+                                  temporal_pos=args.temporal_pos, sin_scale=args.sin_scale)
 
     if args.fulltune:
         for name, p in model.named_parameters():

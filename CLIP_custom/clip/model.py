@@ -302,8 +302,9 @@ class ResidualAttentionBlock(nn.Module):
             self.t_adapter_attn = Adapter(d_model=d_model, bottleneck=int(0.25 * d_model), dropout=0.1, adapter_layernorm_option=None)
             self.s_adapter_mlp = Adapter(d_model=d_model, bottleneck=int(0.25 * d_model), dropout=0.1, adapter_layernorm_option=None)
             self.t_adapter_mlp = Adapter(d_model=d_model, bottleneck=int(0.25 * d_model), dropout=0.1, adapter_layernorm_option=None)
-        elif self.adapter == 'dualpath-paper':
+        elif self.adapter in ('dualpath-paper', 'dualpath-res'):
             # paper configuration: parallel adapters in the spatial path (Eq. 7), serial adapters in the temporal path (Eq. 9)
+            # 'dualpath-res' uses the same adapters; its serial adapters keep the frozen layer's output (see forward)
             self.s_adapter_attn = Adapter(d_model=d_model, bottleneck=128, dropout=0.1, adapter_layernorm_option=None)
             self.t_adapter_attn = Adapter(d_model=d_model, bottleneck=128, dropout=0.1, adapter_layernorm_option=None)
             self.s_adapter_mlp = Adapter(d_model=d_model, bottleneck=128, dropout=0.1, adapter_layernorm_option=None)
@@ -346,7 +347,7 @@ class ResidualAttentionBlock(nn.Module):
             x_s = self.mlp(x_s) + x_s_mlp + x_s_residual2
             x = torch.cat([x_t.reshape(N, B, -1, D), x_s.reshape(N, B, -1, D)], dim=2).reshape(N, -1, D)
             return x
-        elif self.adapter == 'dualpath-paper':
+        elif self.adapter in ('dualpath-paper', 'dualpath-res'):
             T = self.num_frames
             Ts = 8
             Tt = int(T - Ts)
@@ -355,9 +356,17 @@ class ResidualAttentionBlock(nn.Module):
             h_t = x[:, :, 0:Tt, :].reshape(N, -1, D)  # [N+1, B*Tt, D]
             h_s = x[:, :, Tt:, :].reshape(N, -1, D)   # [N+1, B*Ts, D]
 
-            # temporal path, Eq. 9
-            z_t = h_t + self.t_adapter_attn(self.attention(self.ln_1(h_t)))
-            h_t = z_t + self.t_adapter_mlp(self.mlp(self.ln_2(z_t)))
+            if self.adapter == 'dualpath-paper':
+                # temporal path, Eq. 9 as written: the frozen output reaches the stream only through the adapter
+                z_t = h_t + self.t_adapter_attn(self.attention(self.ln_1(h_t)))
+                h_t = z_t + self.t_adapter_mlp(self.mlp(self.ln_2(z_t)))
+            else:
+                # temporal path, serial adapter with a skip connection: Adapter(x) = x + up(act(down(x))).
+                # The adapter starts at zero, so the path starts as the frozen transformer applied to the grid.
+                a_t = self.attention(self.ln_1(h_t))
+                z_t = h_t + a_t + self.t_adapter_attn(a_t)
+                m_t = self.mlp(self.ln_2(z_t))
+                h_t = z_t + m_t + self.t_adapter_mlp(m_t)
 
             # spatial path, Eq. 7
             n_s = self.ln_1(h_s)
@@ -393,9 +402,13 @@ class VisionTransformer(nn.Module):
                 num_class: int,
                 num_frame: int,
                 adapter: str = 'w-adapter',
+                temporal_pos: str = 'code',
+                sin_scale: float = 0.05,
                 ):
         super().__init__()
-        adapter_list = [None, 'w-adapter', 'dualpath-paper', 'protuning', 'vpt', 'st-adapter', 'adaptformer', 'aim']
+        if temporal_pos not in ('code', 'clip', 'clip+sin'):
+            raise ValueError("temporal_pos must be 'code', 'clip' or 'clip+sin'")
+        adapter_list =[None, 'w-adapter', 'dualpath-paper', 'dualpath-res', 'protuning', 'vpt', 'st-adapter', 'adaptformer', 'aim']
         if adapter not in adapter_list:
             raise ValueError("Warning: Check adapt method!")
         self.input_resolution = input_resolution
@@ -429,11 +442,19 @@ class VisionTransformer(nn.Module):
         # trunc_normal_(self.head.weight, std=.02)
 
         self.adapter = adapter
-        self.dual_path = adapter in ('w-adapter', 'dualpath-paper')
+        self.dual_path = adapter in ('w-adapter', 'dualpath-paper', 'dualpath-res')
         self.num_frames = num_frame
 
         self.temporal_positional_embedding = TemporalPositionalEmbedding(width)
         self.spatial_positional_embedding = nn.Parameter(scale * torch.randn((input_resolution // patch_size) ** 2 + 1, width))
+
+        # positional encoding of the temporal path:
+        #   'code'      fixed sine/cosine of the frame index at full size + the learnable embedding above (released code)
+        #   'clip'      the learnable embedding only, initialised from CLIP's pretrained one in build_model
+        #   'clip+sin'  as 'clip', plus the sine/cosine multiplied by a learnable scale that starts at sin_scale
+        self.temporal_pos = temporal_pos
+        if temporal_pos == 'clip+sin':
+            self.temporal_pos_scale = nn.Parameter(torch.tensor(float(sin_scale)))
 
 
     def forward(self, x: torch.Tensor):
@@ -446,7 +467,12 @@ class VisionTransformer(nn.Module):
             Ts = 8
             Tt = int(self.num_frames - 8)
             x = x.reshape(int(GB / self.num_frames), self.num_frames, N, D)
-            x[:, 0:Tt, :, :] = x[:, 0:Tt, :, :] + self.temporal_positional_embedding(x[:, 0:Tt, :, :]) + self.spatial_positional_embedding.expand(int(GB / self.num_frames), Tt, -1, -1)
+            if self.temporal_pos == 'code':
+                x[:, 0:Tt, :, :] = x[:, 0:Tt, :, :] + self.temporal_positional_embedding(x[:, 0:Tt, :, :]) + self.spatial_positional_embedding.expand(int(GB / self.num_frames), Tt, -1, -1)
+            elif self.temporal_pos == 'clip':
+                x[:, 0:Tt, :, :] = x[:, 0:Tt, :, :] + self.spatial_positional_embedding.expand(int(GB / self.num_frames), Tt, -1, -1)
+            else:
+                x[:, 0:Tt, :, :] = x[:, 0:Tt, :, :] + self.temporal_pos_scale * self.temporal_positional_embedding(x[:, 0:Tt, :, :]) + self.spatial_positional_embedding.expand(int(GB / self.num_frames), Tt, -1, -1)
             x[:, Tt:, :, :] = (x[:, Tt:, :, :].reshape(-1, N, D) + self.positional_embedding.to(x.dtype)).reshape(int(GB / self.num_frames), 8, N, D)
             x = x.reshape(-1, N, D)
         else:
@@ -490,7 +516,9 @@ class CLIP(nn.Module):
                  transformer_layers: int,
                  num_class: int,
                  num_frame: int,
-                 adapter: str = 'w-adapter'
+                 adapter: str = 'w-adapter',
+                 temporal_pos: str = 'code',
+                 sin_scale: float = 0.05
                  ):
         super().__init__()
 
@@ -517,6 +545,8 @@ class CLIP(nn.Module):
                 num_class=num_class,
                 num_frame=num_frame,
                 adapter=adapter,
+                temporal_pos=temporal_pos,
+                sin_scale=sin_scale,
             )
 
         self.transformer = Transformer(
@@ -637,7 +667,8 @@ def convert_weights(model: nn.Module):
     model.apply(_convert_weights_to_fp16)
 
 
-def build_model(state_dict: dict, num_class: int, num_frame: int, adapter: str = 'w-adapter'):
+def build_model(state_dict: dict, num_class: int, num_frame: int, adapter: str = 'w-adapter',
+                temporal_pos: str = 'code', sin_scale: float = 0.05):
     vit = "visual.proj" in state_dict
 
     if vit:
@@ -666,7 +697,8 @@ def build_model(state_dict: dict, num_class: int, num_frame: int, adapter: str =
         embed_dim,
         image_resolution, vision_layers, vision_width, vision_patch_size,
         context_length, vocab_size, transformer_width, transformer_heads, transformer_layers,
-        num_class=num_class, num_frame=num_frame, adapter=adapter
+        num_class=num_class, num_frame=num_frame, adapter=adapter,
+        temporal_pos=temporal_pos, sin_scale=sin_scale
     )
 
     for key in ["input_resolution", "context_length", "vocab_size"]:
@@ -676,6 +708,10 @@ def build_model(state_dict: dict, num_class: int, num_frame: int, adapter: str =
     # convert_weights(model)
     model.load_state_dict(state_dict, strict=False)
     msg = load_checkpoint(model, state_dict)
+    if temporal_pos != 'code' and isinstance(model.visual, VisionTransformer):
+        # start the temporal path's positional embedding from CLIP's pretrained one instead of random values
+        with torch.no_grad():
+            model.visual.spatial_positional_embedding.copy_(model.visual.positional_embedding)
     for name, p in model.named_parameters():
         p.requires_grad = False
         if name in msg.missing_keys:
