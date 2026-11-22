@@ -20,7 +20,15 @@ from timm.data.constants import IMAGENET_INCEPTION_MEAN, IMAGENET_INCEPTION_STD,
 from .rand_erase import RandomErasing
 
 class VideoClsDataset(Dataset):
-    """Load your own video classification dataset."""
+    """Load your own video classification dataset.
+
+    The dataset main_clip.py uses for all three splits (via datasets/video_datasets.py).
+    Each item is one clip of `clip_len` frames, returned as a tensor [C, T, H, W].
+      mode='train'       random clip + random augmentation
+      mode='validation'  one clip, centre crop, no augmentation (per-epoch check)
+      mode='test'        every video repeated test_num_segment x test_num_crop times, one view each;
+                         the scores of all views are averaged later by engine_finetune_clip.merge
+    """
 
     def __init__(self, anno_path, data_path, mode='train', clip_len=8,
                  frame_sample_rate=2, crop_size=224, short_side_size=256,
@@ -50,6 +58,7 @@ class VideoClsDataset(Dataset):
         if VideoReader is None:
             raise ImportError("Unable to import `decord` which is required to read videos.")
 
+        # annotation csv: one "<video file name>,<label>" per line, no header
         import pandas as pd
         cleaned = pd.read_csv(self.anno_path, header=None, delimiter=',')
         self.dataset_samples = list(cleaned.values[:, 0])
@@ -70,6 +79,7 @@ class VideoClsDataset(Dataset):
                 ])
                 # self.data_transform = None
             else:
+                # default: augmentation is done in _aug_frame instead
                 self.data_transform = None
 
         elif (mode == 'validation'):
@@ -89,6 +99,7 @@ class VideoClsDataset(Dataset):
                 video_transforms.Normalize(mean=IMAGENET_INCEPTION_MEAN if args.inception else IMAGENET_DEFAULT_MEAN,
                                            std=IMAGENET_INCEPTION_STD if args.inception else IMAGENET_DEFAULT_STD)
             ])
+            # list every (video, temporal clip ck, spatial crop cp) combination as a separate item
             self.test_seg = []
             self.test_dataset = []
             self.test_label_array = []
@@ -167,6 +178,8 @@ class VideoClsDataset(Dataset):
                 chunk_nb, split_nb = self.test_seg[index]
                 buffer = self.loadvideo_decord(sample)
 
+            # buffer holds the whole video (every frame_sample_rate-th frame); resize short side, then
+            # cut out clip number chunk_nb in time and crop number split_nb along the long side
             buffer = self.data_resize(buffer)
             if isinstance(buffer, list):
                 buffer = np.stack(buffer, 0)
@@ -191,6 +204,7 @@ class VideoClsDataset(Dataset):
             # print(buffer.shape)
 
             buffer = self.data_transform(buffer)
+            # the file name, chunk_nb and split_nb let merge() group the views of the same video
             return buffer, self.test_label_array[index], sample.split("/")[-1].split(".")[0], \
                    chunk_nb, split_nb
         else:
@@ -201,6 +215,10 @@ class VideoClsDataset(Dataset):
         buffer,
         args,
     ):
+        """Training augmentation: RandAugment, normalise, random resized crop to crop_size,
+        horizontal flip (not for SSv2, where left/right matters), optional random erasing.
+        The same random transform is applied to every frame of the clip.
+        Input [T, H, W, C] uint8 -> output [C, T, crop, crop] float."""
 
         aug_transform = video_transforms.create_random_augment(
             input_size=(self.crop_size, self.crop_size),
@@ -258,7 +276,7 @@ class VideoClsDataset(Dataset):
         return buffer
 
     def loadvideo_decord(self, sample, sample_rate_scale=1):
-        """Load video content using Decord"""
+        """Load video content using Decord. Returns frames as [T, H, W, C] uint8, or [] if unreadable."""
         fname = sample
 
         if not (os.path.exists(fname)):
@@ -278,6 +296,7 @@ class VideoClsDataset(Dataset):
             print("video cannot be loaded by decord: ", fname)
             return []
 
+        # test: return the whole video at the fixed rate; __getitem__ cuts the clips out of it
         if self.mode == 'test':
             all_index = [x for x in range(0, len(vr), self.frame_sample_rate)]
             while len(all_index) < self.clip_len:
@@ -286,21 +305,25 @@ class VideoClsDataset(Dataset):
             buffer = vr.get_batch(all_index).asnumpy()
             return buffer
 
-        # handle temporal segments
+        # train: the gap between frames is picked at random for every video (temporal augmentation;
+        # the paper uses a fixed gap). validation uses the fixed --sampling_rate.
         if self.mode == 'train':
             sample_rate_candidate = [1, 2, 4, 8]
             self.frame_sample_rate = random.choice(sample_rate_candidate)
 
-        converted_len = int(self.clip_len * self.frame_sample_rate)
+        converted_len = int(self.clip_len * self.frame_sample_rate)   # clip length in original frames
         seg_len = len(vr) // self.num_segment
 
+        # pick clip_len evenly spaced frame indices from a window of converted_len frames
         all_index = []
         for i in range(self.num_segment):
             if seg_len <= converted_len:
+                # video too short: spread over the whole video and repeat the last frame to fill
                 index = np.linspace(0, seg_len, num=seg_len // self.frame_sample_rate)
                 index = np.concatenate((index, np.ones(self.clip_len - seg_len // self.frame_sample_rate) * seg_len))
                 index = np.clip(index, 0, seg_len - 1).astype(np.int64)
             else:
+                # window at a random position (validation is random too, so it varies run to run)
                 end_idx = np.random.randint(converted_len, seg_len)
                 str_idx = end_idx - converted_len
                 index = np.linspace(str_idx, end_idx, num=self.clip_len)
@@ -417,7 +440,9 @@ def tensor_normalize(tensor, mean, std):
 
 
 class VideoMAE(torch.utils.data.Dataset):
-    """Load your own video classification dataset.
+    """NOTE: not used by main_clip.py (only via build_training_dataset, which is never called).
+
+    Load your own video classification dataset.
     Parameters
     ----------
     root : str, required.
