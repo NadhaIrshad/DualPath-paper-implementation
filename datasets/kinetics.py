@@ -296,18 +296,27 @@ class VideoClsDataset(Dataset):
             print("video cannot be loaded by decord: ", fname)
             return []
 
+        # --temporal_sampling fixed: keep one frame gap in training, and spread short clips evenly instead of
+        # padding them with their last frame (a padded clip looks to the temporal path as if the action freezes)
+        fixed_sampling = getattr(self.args, 'temporal_sampling', 'random_rate') == 'fixed'
+        short = len(vr) < self.clip_len * self.frame_sample_rate
+
         # test: return the whole video at the fixed rate; __getitem__ cuts the clips out of it
         if self.mode == 'test':
-            all_index = [x for x in range(0, len(vr), self.frame_sample_rate)]
-            while len(all_index) < self.clip_len:
-                all_index.append(all_index[-1])
+            if fixed_sampling and short:
+                all_index = list(np.linspace(0, len(vr) - 1, num=self.clip_len).round().astype(np.int64))
+            else:
+                all_index = [x for x in range(0, len(vr), self.frame_sample_rate)]
+                while len(all_index) < self.clip_len:
+                    all_index.append(all_index[-1])
             vr.seek(0)
             buffer = vr.get_batch(all_index).asnumpy()
             return buffer
 
         # train: the gap between frames is picked at random for every video (temporal augmentation;
         # the paper uses a fixed gap). validation uses the fixed --sampling_rate.
-        if self.mode == 'train':
+        # With --temporal_sampling fixed, training also uses the fixed --sampling_rate.
+        if self.mode == 'train' and not fixed_sampling:
             sample_rate_candidate = [1, 2, 4, 8]
             self.frame_sample_rate = random.choice(sample_rate_candidate)
 
@@ -317,7 +326,10 @@ class VideoClsDataset(Dataset):
         # pick clip_len evenly spaced frame indices from a window of converted_len frames
         all_index = []
         for i in range(self.num_segment):
-            if seg_len <= converted_len:
+            if seg_len <= converted_len and fixed_sampling:
+                # video too short: clip_len evenly spaced frames over the whole video (no padding)
+                index = np.linspace(0, seg_len - 1, num=self.clip_len).round().astype(np.int64)
+            elif seg_len <= converted_len:
                 # video too short: spread over the whole video and repeat the last frame to fill
                 index = np.linspace(0, seg_len, num=seg_len // self.frame_sample_rate)
                 index = np.concatenate((index, np.ones(self.clip_len - seg_len // self.frame_sample_rate) * seg_len))

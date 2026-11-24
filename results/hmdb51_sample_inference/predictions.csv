@@ -1,0 +1,25 @@
+video,true_class,pred_class,confidence,correct,true_rank_in_top5,top5
+raw/kick_ball/Lattenknaller_-_M_nner_wie_wir_(Teil_11)_kick_ball_f_cm_np5_le_med_1.avi,kick_ball,kick_ball,0.9946,True,1,kick_ball:0.995; catch:0.004; jump:0.000; run:0.000; throw:0.000
+raw/dribble/Basketball_Dribbling_-_Basketball_Dribbling-_Finger_Pads_dribble_f_cm_np2_le_med_3.avi,dribble,dribble,0.9922,True,1,dribble:0.992; shoot_ball:0.002; stand:0.001; punch:0.001; fencing:0.001
+raw/pour/Chinese_tea_ceremony_pour_u_cm_np1_fr_goo_2.avi,pour,pour,0.9892,True,1,pour:0.989; laugh:0.004; clap:0.001; eat:0.001; wave:0.001
+raw/somersault/Bodenk_r_somersault_f_cm_np1_le_med_4.avi,somersault,somersault,0.9749,True,1,somersault:0.975; handstand:0.011; flic_flac:0.006; cartwheel:0.005; push:0.001
+raw/chew/Tara_Bush_blowing_bubbles_5_chew_h_nm_np1_fr_goo_0.avi,chew,chew,0.9636,True,1,chew:0.964; brush_hair:0.025; smoke:0.004; clap:0.003; stand:0.001
+raw/clap/The_Slow_Clap_clap_u_nm_np1_fr_med_24.avi,clap,clap,0.7482,True,1,clap:0.748; wave:0.133; stand:0.020; shake_hands:0.018; punch:0.017
+raw/shoot_ball/3PointJumpShotPractice-09_21_07_shoot_ball_f_nm_np1_ri_med_4.avi,shoot_ball,shoot_ball,0.9673,True,1,shoot_ball:0.967; dribble:0.011; throw:0.005; somersault:0.004; swing_baseball:0.003
+raw/climb/DM_Sportklettern_2006-_Finale_Herren_-_Markus_Hoppe_climb_f_cm_np1_ri_med_1.avi,climb,climb,0.9941,True,1,climb:0.994; dive:0.001; climb_stairs:0.001; shoot_gun:0.001; push:0.000
+raw/laugh/Best_Of_Skype_Laughter_Chain_laugh_h_nm_np1_fr_goo_7.avi,laugh,laugh,0.9898,True,1,laugh:0.990; pour:0.002; smile:0.002; clap:0.002; wave:0.001
+raw/sit/CharlieAndTheChocolateFactory_sit_f_nm_np1_fr_med_3.avi,sit,fencing,0.6372,False,5,fencing:0.637; wave:0.141; turn:0.041; walk:0.039; sit:0.032
+raw/talk/Prelinger_ActYourA1949_talk_h_nm_np1_fr_goo_15.avi,talk,talk,0.9789,True,1,talk:0.979; drink:0.004; smoke:0.003; turn:0.003; eat:0.003
+raw/run/Prelinger_HabitPat1954_run_f_cm_np1_ri_med_18.avi,run,walk,0.5441,False,2,walk:0.544; run:0.403; jump:0.023; climb_stairs:0.007; turn:0.004
+raw/fencing/Die_Another_Day_-_Fencing_Scene_Part_1_HD_avi_fencing_u_cm_np2_fr_goo_2.avi,fencing,fencing,0.9925,True,1,fencing:0.993; sword:0.002; kick:0.002; punch:0.001; swing_baseball:0.000
+raw/catch/Torwarttraining_Arminia_Bielefeld_catch_f_cm_np1_ba_med_0.avi,catch,catch,0.9926,True,1,catch:0.993; kick_ball:0.002; jump:0.002; swing_baseball:0.001; throw:0.000
+raw/climb_stairs/Dummer_Junge_kann_nicht_Treppen_steigen_climb_stairs_f_cm_np1_fr_bad_0.avi,climb_stairs,climb_stairs,0.9695,True,1,climb_stairs:0.970; walk:0.007; push:0.004; jump:0.003; climb:0.002
+raw/punch/PracticingBoxingonaDoubleEndBag-LeadRightwithaHook_punch_u_nm_np1_fr_med_13.avi,punch,punch,0.9945,True,1,punch:0.995; kick:0.002; turn:0.001; drink:0.001; clap:0.001
+raw/pullup/A_HOT_Marine_Doing_Chinups_pullup_u_cm_np1_le_med_0.avi,pullup,pullup,0.9933,True,1,pullup:0.993; handstand:0.001; shoot_ball:0.001; hug:0.001; punch:0.001
+raw/sword/Medieval_knight_fight_sword_f_cm_np1_ri_med_3.avi,sword,sword,0.43,True,1,sword:0.430; hit:0.255; throw:0.087; shoot_gun:0.053; punch:0.052
+raw/golf/Rate_my_golf_swing__driver_and_9_iron_golf_f_cm_np1_ri_med_0.avi,golf,golf,0.9953,True,1,golf:0.995; pick:0.002; catch:0.000; shoot_bow:0.000; swing_baseball:0.000
+raw/shoot_gun/FirearmsTraining_shoot_gun_u_cm_np1_ri_med_2.avi,shoot_gun,shoot_gun,0.9939,True,1,shoot_gun:0.994; shoot_bow:0.002; sword:0.001; hit:0.001; throw:0.000
+raw/hit/Baseball_Bat_V_S__Computer_Monitor_hit_f_cm_np1_fr_bad_3.avi,hit,hit,0.3322,True,1,hit:0.332; throw:0.279; jump:0.070; push:0.064; pick:0.050
+raw/situp/Sit_Ups_for_6pack_Abs___Forgotten_Abdominal_Exercise_situp_f_nm_np1_le_med_0.avi,situp,situp,0.992,True,1,situp:0.992; shoot_bow:0.002; pushup:0.001; pour:0.001; wave:0.001
+raw/cartwheel/Parada_de_mao_cartwheel_f_cm_np1_fr_med_3.avi,cartwheel,handstand,0.8134,False,4,handstand:0.813; somersault:0.092; flic_flac:0.024; cartwheel:0.020; kick_ball:0.009
+raw/sword_exercise/Spanish_counters_to_Italian_fencing_sword_exercise_f_cm_np2_le_bad_2.avi,sword_exercise,fencing,0.805,False,3,fencing:0.805; draw_sword:0.103; sword_exercise:0.045; kick:0.020; sword:0.018

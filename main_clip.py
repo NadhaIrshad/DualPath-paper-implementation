@@ -210,6 +210,14 @@ def get_args_parser():
                              "the [CLS] part has an effect, because the patch tokens are not used after the last block")
     parser.add_argument('--fusion', default='concat', choices=['concat', 'gate'],
                         help="'concat': released [temporal | spatial] head input; 'gate': learned per-video path weights")
+    parser.add_argument('--temporal_loss_weight', default=0.0, type=float,
+                        help="weight of an extra loss from a classifier on the temporal-path feature alone, so that the "
+                             "temporal path has to be discriminative by itself (0 = off, as before). 0.5 is a sensible start")
+    parser.add_argument('--temporal_sampling', default='random_rate', choices=['random_rate', 'fixed'],
+                        help="'random_rate': training picks the frame gap at random from {1,2,4,8} for every video, and "
+                             "clips shorter than num_frames*sampling_rate are padded with their last frame (as before). "
+                             "'fixed': training uses --sampling_rate, so the speed of the motion is kept, and short clips "
+                             "are sampled as num_frames evenly spaced frames over the whole clip in train, val and test")
     parser.add_argument('--inception', default=False, action='store_true', help='whether use INCPETION mean and std'
                                                                                 '(for Jx provided IN-21K pretrain')
 
@@ -341,7 +349,8 @@ def main(args):
 
     num_frame = int(args.num_frames / 16) + 8
     model, preprocess = clip.load("ViT-B/16", device=device, num_classes=args.nb_classes, num_frame=num_frame, adapter=args.adapter,
-                                  temporal_pos=args.temporal_pos, sin_scale=args.sin_scale)
+                                  temporal_pos=args.temporal_pos, sin_scale=args.sin_scale,
+                                  temporal_head=args.temporal_loss_weight > 0)
     if args.lateral != 'none' or args.fusion != 'concat':
         from CLIP_custom.clip.lateral import add_extension
         add_extension(model, lateral=args.lateral, fusion=args.fusion,

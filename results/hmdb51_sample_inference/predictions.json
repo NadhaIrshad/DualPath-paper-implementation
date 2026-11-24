@@ -1,0 +1,842 @@
+[
+ {
+  "video": "raw/kick_ball/Lattenknaller_-_M_nner_wie_wir_(Teil_11)_kick_ball_f_cm_np5_le_med_1.avi",
+  "true_class": "kick_ball",
+  "pred_class": "kick_ball",
+  "confidence": 0.9946,
+  "correct": true,
+  "true_rank_in_top5": 1,
+  "frames": 40,
+  "fps": 30.0,
+  "decode_ms": 48,
+  "forward_ms": 253.3,
+  "top5": [
+   [
+    "kick_ball",
+    0.9946
+   ],
+   [
+    "catch",
+    0.004
+   ],
+   [
+    "jump",
+    0.0002
+   ],
+   [
+    "run",
+    0.0002
+   ],
+   [
+    "throw",
+    0.0002
+   ]
+  ],
+  "thumbnail": "thumbs/kick_ball.jpg"
+ },
+ {
+  "video": "raw/dribble/Basketball_Dribbling_-_Basketball_Dribbling-_Finger_Pads_dribble_f_cm_np2_le_med_3.avi",
+  "true_class": "dribble",
+  "pred_class": "dribble",
+  "confidence": 0.9922,
+  "correct": true,
+  "true_rank_in_top5": 1,
+  "frames": 79,
+  "fps": 30.0,
+  "decode_ms": 32,
+  "forward_ms": 29.3,
+  "top5": [
+   [
+    "dribble",
+    0.9922
+   ],
+   [
+    "shoot_ball",
+    0.0015
+   ],
+   [
+    "stand",
+    0.0013
+   ],
+   [
+    "punch",
+    0.0009
+   ],
+   [
+    "fencing",
+    0.0005
+   ]
+  ],
+  "thumbnail": "thumbs/dribble.jpg"
+ },
+ {
+  "video": "raw/pour/Chinese_tea_ceremony_pour_u_cm_np1_fr_goo_2.avi",
+  "true_class": "pour",
+  "pred_class": "pour",
+  "confidence": 0.9892,
+  "correct": true,
+  "true_rank_in_top5": 1,
+  "frames": 107,
+  "fps": 30.0,
+  "decode_ms": 37,
+  "forward_ms": 30.6,
+  "top5": [
+   [
+    "pour",
+    0.9892
+   ],
+   [
+    "laugh",
+    0.0039
+   ],
+   [
+    "clap",
+    0.0013
+   ],
+   [
+    "eat",
+    0.0012
+   ],
+   [
+    "wave",
+    0.0009
+   ]
+  ],
+  "thumbnail": "thumbs/pour.jpg"
+ },
+ {
+  "video": "raw/somersault/Bodenk_r_somersault_f_cm_np1_le_med_4.avi",
+  "true_class": "somersault",
+  "pred_class": "somersault",
+  "confidence": 0.9749,
+  "correct": true,
+  "true_rank_in_top5": 1,
+  "frames": 81,
+  "fps": 30.0,
+  "decode_ms": 30,
+  "forward_ms": 31.9,
+  "top5": [
+   [
+    "somersault",
+    0.9749
+   ],
+   [
+    "handstand",
+    0.0112
+   ],
+   [
+    "flic_flac",
+    0.006
+   ],
+   [
+    "cartwheel",
+    0.0046
+   ],
+   [
+    "push",
+    0.0006
+   ]
+  ],
+  "thumbnail": "thumbs/somersault.jpg"
+ },
+ {
+  "video": "raw/chew/Tara_Bush_blowing_bubbles_5_chew_h_nm_np1_fr_goo_0.avi",
+  "true_class": "chew",
+  "pred_class": "chew",
+  "confidence": 0.9636,
+  "correct": true,
+  "true_rank_in_top5": 1,
+  "frames": 80,
+  "fps": 30.0,
+  "decode_ms": 36,
+  "forward_ms": 31.9,
+  "top5": [
+   [
+    "chew",
+    0.9636
+   ],
+   [
+    "brush_hair",
+    0.0246
+   ],
+   [
+    "smoke",
+    0.0044
+   ],
+   [
+    "clap",
+    0.0026
+   ],
+   [
+    "stand",
+    0.0007
+   ]
+  ],
+  "thumbnail": "thumbs/chew.jpg"
+ },
+ {
+  "video": "raw/clap/The_Slow_Clap_clap_u_nm_np1_fr_med_24.avi",
+  "true_class": "clap",
+  "pred_class": "clap",
+  "confidence": 0.7482,
+  "correct": true,
+  "true_rank_in_top5": 1,
+  "frames": 27,
+  "fps": 30.0,
+  "decode_ms": 22,
+  "forward_ms": 32.1,
+  "top5": [
+   [
+    "clap",
+    0.7482
+   ],
+   [
+    "wave",
+    0.1331
+   ],
+   [
+    "stand",
+    0.0199
+   ],
+   [
+    "shake_hands",
+    0.0182
+   ],
+   [
+    "punch",
+    0.0167
+   ]
+  ],
+  "thumbnail": "thumbs/clap.jpg"
+ },
+ {
+  "video": "raw/shoot_ball/3PointJumpShotPractice-09_21_07_shoot_ball_f_nm_np1_ri_med_4.avi",
+  "true_class": "shoot_ball",
+  "pred_class": "shoot_ball",
+  "confidence": 0.9673,
+  "correct": true,
+  "true_rank_in_top5": 1,
+  "frames": 92,
+  "fps": 30.0,
+  "decode_ms": 29,
+  "forward_ms": 29.7,
+  "top5": [
+   [
+    "shoot_ball",
+    0.9673
+   ],
+   [
+    "dribble",
+    0.0105
+   ],
+   [
+    "throw",
+    0.0052
+   ],
+   [
+    "somersault",
+    0.0041
+   ],
+   [
+    "swing_baseball",
+    0.0034
+   ]
+  ],
+  "thumbnail": "thumbs/shoot_ball.jpg"
+ },
+ {
+  "video": "raw/climb/DM_Sportklettern_2006-_Finale_Herren_-_Markus_Hoppe_climb_f_cm_np1_ri_med_1.avi",
+  "true_class": "climb",
+  "pred_class": "climb",
+  "confidence": 0.9941,
+  "correct": true,
+  "true_rank_in_top5": 1,
+  "frames": 111,
+  "fps": 30.0,
+  "decode_ms": 34,
+  "forward_ms": 30.8,
+  "top5": [
+   [
+    "climb",
+    0.9941
+   ],
+   [
+    "dive",
+    0.0014
+   ],
+   [
+    "climb_stairs",
+    0.0013
+   ],
+   [
+    "shoot_gun",
+    0.0005
+   ],
+   [
+    "push",
+    0.0004
+   ]
+  ],
+  "thumbnail": "thumbs/climb.jpg"
+ },
+ {
+  "video": "raw/laugh/Best_Of_Skype_Laughter_Chain_laugh_h_nm_np1_fr_goo_7.avi",
+  "true_class": "laugh",
+  "pred_class": "laugh",
+  "confidence": 0.9898,
+  "correct": true,
+  "true_rank_in_top5": 1,
+  "frames": 115,
+  "fps": 30.0,
+  "decode_ms": 31,
+  "forward_ms": 30.8,
+  "top5": [
+   [
+    "laugh",
+    0.9898
+   ],
+   [
+    "pour",
+    0.0021
+   ],
+   [
+    "smile",
+    0.002
+   ],
+   [
+    "clap",
+    0.0018
+   ],
+   [
+    "wave",
+    0.0014
+   ]
+  ],
+  "thumbnail": "thumbs/laugh.jpg"
+ },
+ {
+  "video": "raw/sit/CharlieAndTheChocolateFactory_sit_f_nm_np1_fr_med_3.avi",
+  "true_class": "sit",
+  "pred_class": "fencing",
+  "confidence": 0.6372,
+  "correct": false,
+  "true_rank_in_top5": 5,
+  "frames": 55,
+  "fps": 30.0,
+  "decode_ms": 32,
+  "forward_ms": 30.8,
+  "top5": [
+   [
+    "fencing",
+    0.6372
+   ],
+   [
+    "wave",
+    0.1408
+   ],
+   [
+    "turn",
+    0.0411
+   ],
+   [
+    "walk",
+    0.0388
+   ],
+   [
+    "sit",
+    0.0315
+   ]
+  ],
+  "thumbnail": "thumbs/sit.jpg"
+ },
+ {
+  "video": "raw/talk/Prelinger_ActYourA1949_talk_h_nm_np1_fr_goo_15.avi",
+  "true_class": "talk",
+  "pred_class": "talk",
+  "confidence": 0.9789,
+  "correct": true,
+  "true_rank_in_top5": 1,
+  "frames": 220,
+  "fps": 30.0,
+  "decode_ms": 51,
+  "forward_ms": 30.7,
+  "top5": [
+   [
+    "talk",
+    0.9789
+   ],
+   [
+    "drink",
+    0.0036
+   ],
+   [
+    "smoke",
+    0.0032
+   ],
+   [
+    "turn",
+    0.003
+   ],
+   [
+    "eat",
+    0.0027
+   ]
+  ],
+  "thumbnail": "thumbs/talk.jpg"
+ },
+ {
+  "video": "raw/run/Prelinger_HabitPat1954_run_f_cm_np1_ri_med_18.avi",
+  "true_class": "run",
+  "pred_class": "walk",
+  "confidence": 0.5441,
+  "correct": false,
+  "true_rank_in_top5": 2,
+  "frames": 289,
+  "fps": 30.0,
+  "decode_ms": 53,
+  "forward_ms": 32.1,
+  "top5": [
+   [
+    "walk",
+    0.5441
+   ],
+   [
+    "run",
+    0.4027
+   ],
+   [
+    "jump",
+    0.0227
+   ],
+   [
+    "climb_stairs",
+    0.0071
+   ],
+   [
+    "turn",
+    0.0043
+   ]
+  ],
+  "thumbnail": "thumbs/run.jpg"
+ },
+ {
+  "video": "raw/fencing/Die_Another_Day_-_Fencing_Scene_Part_1_HD_avi_fencing_u_cm_np2_fr_goo_2.avi",
+  "true_class": "fencing",
+  "pred_class": "fencing",
+  "confidence": 0.9925,
+  "correct": true,
+  "true_rank_in_top5": 1,
+  "frames": 82,
+  "fps": 30.0,
+  "decode_ms": 38,
+  "forward_ms": 30.9,
+  "top5": [
+   [
+    "fencing",
+    0.9925
+   ],
+   [
+    "sword",
+    0.0016
+   ],
+   [
+    "kick",
+    0.0015
+   ],
+   [
+    "punch",
+    0.0014
+   ],
+   [
+    "swing_baseball",
+    0.0004
+   ]
+  ],
+  "thumbnail": "thumbs/fencing.jpg"
+ },
+ {
+  "video": "raw/catch/Torwarttraining_Arminia_Bielefeld_catch_f_cm_np1_ba_med_0.avi",
+  "true_class": "catch",
+  "pred_class": "catch",
+  "confidence": 0.9926,
+  "correct": true,
+  "true_rank_in_top5": 1,
+  "frames": 37,
+  "fps": 30.0,
+  "decode_ms": 26,
+  "forward_ms": 32.1,
+  "top5": [
+   [
+    "catch",
+    0.9926
+   ],
+   [
+    "kick_ball",
+    0.0024
+   ],
+   [
+    "jump",
+    0.0023
+   ],
+   [
+    "swing_baseball",
+    0.0009
+   ],
+   [
+    "throw",
+    0.0003
+   ]
+  ],
+  "thumbnail": "thumbs/catch.jpg"
+ },
+ {
+  "video": "raw/climb_stairs/Dummer_Junge_kann_nicht_Treppen_steigen_climb_stairs_f_cm_np1_fr_bad_0.avi",
+  "true_class": "climb_stairs",
+  "pred_class": "climb_stairs",
+  "confidence": 0.9695,
+  "correct": true,
+  "true_rank_in_top5": 1,
+  "frames": 51,
+  "fps": 30.0,
+  "decode_ms": 27,
+  "forward_ms": 30.9,
+  "top5": [
+   [
+    "climb_stairs",
+    0.9695
+   ],
+   [
+    "walk",
+    0.007
+   ],
+   [
+    "push",
+    0.0043
+   ],
+   [
+    "jump",
+    0.003
+   ],
+   [
+    "climb",
+    0.0019
+   ]
+  ],
+  "thumbnail": "thumbs/climb_stairs.jpg"
+ },
+ {
+  "video": "raw/punch/PracticingBoxingonaDoubleEndBag-LeadRightwithaHook_punch_u_nm_np1_fr_med_13.avi",
+  "true_class": "punch",
+  "pred_class": "punch",
+  "confidence": 0.9945,
+  "correct": true,
+  "true_rank_in_top5": 1,
+  "frames": 100,
+  "fps": 30.0,
+  "decode_ms": 36,
+  "forward_ms": 30.4,
+  "top5": [
+   [
+    "punch",
+    0.9945
+   ],
+   [
+    "kick",
+    0.0016
+   ],
+   [
+    "turn",
+    0.0006
+   ],
+   [
+    "drink",
+    0.0005
+   ],
+   [
+    "clap",
+    0.0005
+   ]
+  ],
+  "thumbnail": "thumbs/punch.jpg"
+ },
+ {
+  "video": "raw/pullup/A_HOT_Marine_Doing_Chinups_pullup_u_cm_np1_le_med_0.avi",
+  "true_class": "pullup",
+  "pred_class": "pullup",
+  "confidence": 0.9933,
+  "correct": true,
+  "true_rank_in_top5": 1,
+  "frames": 80,
+  "fps": 30.0,
+  "decode_ms": 34,
+  "forward_ms": 31.4,
+  "top5": [
+   [
+    "pullup",
+    0.9933
+   ],
+   [
+    "handstand",
+    0.0012
+   ],
+   [
+    "shoot_ball",
+    0.0011
+   ],
+   [
+    "hug",
+    0.0011
+   ],
+   [
+    "punch",
+    0.0007
+   ]
+  ],
+  "thumbnail": "thumbs/pullup.jpg"
+ },
+ {
+  "video": "raw/sword/Medieval_knight_fight_sword_f_cm_np1_ri_med_3.avi",
+  "true_class": "sword",
+  "pred_class": "sword",
+  "confidence": 0.43,
+  "correct": true,
+  "true_rank_in_top5": 1,
+  "frames": 81,
+  "fps": 30.0,
+  "decode_ms": 30,
+  "forward_ms": 32.3,
+  "top5": [
+   [
+    "sword",
+    0.43
+   ],
+   [
+    "hit",
+    0.2548
+   ],
+   [
+    "throw",
+    0.0874
+   ],
+   [
+    "shoot_gun",
+    0.053
+   ],
+   [
+    "punch",
+    0.0523
+   ]
+  ],
+  "thumbnail": "thumbs/sword.jpg"
+ },
+ {
+  "video": "raw/golf/Rate_my_golf_swing__driver_and_9_iron_golf_f_cm_np1_ri_med_0.avi",
+  "true_class": "golf",
+  "pred_class": "golf",
+  "confidence": 0.9953,
+  "correct": true,
+  "true_rank_in_top5": 1,
+  "frames": 93,
+  "fps": 30.0,
+  "decode_ms": 31,
+  "forward_ms": 30.4,
+  "top5": [
+   [
+    "golf",
+    0.9953
+   ],
+   [
+    "pick",
+    0.002
+   ],
+   [
+    "catch",
+    0.0004
+   ],
+   [
+    "shoot_bow",
+    0.0004
+   ],
+   [
+    "swing_baseball",
+    0.0003
+   ]
+  ],
+  "thumbnail": "thumbs/golf.jpg"
+ },
+ {
+  "video": "raw/shoot_gun/FirearmsTraining_shoot_gun_u_cm_np1_ri_med_2.avi",
+  "true_class": "shoot_gun",
+  "pred_class": "shoot_gun",
+  "confidence": 0.9939,
+  "correct": true,
+  "true_rank_in_top5": 1,
+  "frames": 239,
+  "fps": 30.0,
+  "decode_ms": 51,
+  "forward_ms": 30.4,
+  "top5": [
+   [
+    "shoot_gun",
+    0.9939
+   ],
+   [
+    "shoot_bow",
+    0.0017
+   ],
+   [
+    "sword",
+    0.0011
+   ],
+   [
+    "hit",
+    0.0008
+   ],
+   [
+    "throw",
+    0.0004
+   ]
+  ],
+  "thumbnail": "thumbs/shoot_gun.jpg"
+ },
+ {
+  "video": "raw/hit/Baseball_Bat_V_S__Computer_Monitor_hit_f_cm_np1_fr_bad_3.avi",
+  "true_class": "hit",
+  "pred_class": "hit",
+  "confidence": 0.3322,
+  "correct": true,
+  "true_rank_in_top5": 1,
+  "frames": 30,
+  "fps": 30.0,
+  "decode_ms": 22,
+  "forward_ms": 32.0,
+  "top5": [
+   [
+    "hit",
+    0.3322
+   ],
+   [
+    "throw",
+    0.2792
+   ],
+   [
+    "jump",
+    0.0698
+   ],
+   [
+    "push",
+    0.0643
+   ],
+   [
+    "pick",
+    0.0499
+   ]
+  ],
+  "thumbnail": "thumbs/hit.jpg"
+ },
+ {
+  "video": "raw/situp/Sit_Ups_for_6pack_Abs___Forgotten_Abdominal_Exercise_situp_f_nm_np1_le_med_0.avi",
+  "true_class": "situp",
+  "pred_class": "situp",
+  "confidence": 0.992,
+  "correct": true,
+  "true_rank_in_top5": 1,
+  "frames": 93,
+  "fps": 30.0,
+  "decode_ms": 38,
+  "forward_ms": 29.9,
+  "top5": [
+   [
+    "situp",
+    0.992
+   ],
+   [
+    "shoot_bow",
+    0.0015
+   ],
+   [
+    "pushup",
+    0.0014
+   ],
+   [
+    "pour",
+    0.0013
+   ],
+   [
+    "wave",
+    0.0005
+   ]
+  ],
+  "thumbnail": "thumbs/situp.jpg"
+ },
+ {
+  "video": "raw/cartwheel/Parada_de_mao_cartwheel_f_cm_np1_fr_med_3.avi",
+  "true_class": "cartwheel",
+  "pred_class": "handstand",
+  "confidence": 0.8134,
+  "correct": false,
+  "true_rank_in_top5": 4,
+  "frames": 79,
+  "fps": 30.0,
+  "decode_ms": 34,
+  "forward_ms": 29.7,
+  "top5": [
+   [
+    "handstand",
+    0.8134
+   ],
+   [
+    "somersault",
+    0.0925
+   ],
+   [
+    "flic_flac",
+    0.0235
+   ],
+   [
+    "cartwheel",
+    0.0199
+   ],
+   [
+    "kick_ball",
+    0.0092
+   ]
+  ],
+  "thumbnail": "thumbs/cartwheel.jpg"
+ },
+ {
+  "video": "raw/sword_exercise/Spanish_counters_to_Italian_fencing_sword_exercise_f_cm_np2_le_bad_2.avi",
+  "true_class": "sword_exercise",
+  "pred_class": "fencing",
+  "confidence": 0.805,
+  "correct": false,
+  "true_rank_in_top5": 3,
+  "frames": 60,
+  "fps": 30.0,
+  "decode_ms": 30,
+  "forward_ms": 29.7,
+  "top5": [
+   [
+    "fencing",
+    0.805
+   ],
+   [
+    "draw_sword",
+    0.1027
+   ],
+   [
+    "sword_exercise",
+    0.0451
+   ],
+   [
+    "kick",
+    0.0196
+   ],
+   [
+    "sword",
+    0.0178
+   ]
+  ],
+  "thumbnail": "thumbs/sword_exercise.jpg"
+ }
+]
