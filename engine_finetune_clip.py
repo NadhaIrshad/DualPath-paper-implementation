@@ -45,6 +45,7 @@ def train_one_epoch(model: torch.nn.Module, criterion: torch.nn.Module,
         print_freq = 100
 
     accum_iter = args.accum_iter
+    temporal_weight = getattr(args, 'temporal_loss_weight', 0.0)
 
     optimizer.zero_grad()
 
@@ -89,11 +90,15 @@ def train_one_epoch(model: torch.nn.Module, criterion: torch.nn.Module,
             samples, targets = mixup_fn(samples, targets)
 
         with torch.cuda.amp.autocast():
-            if hasattr(model, 'module'):
-                output = model.module.encode_image(samples)
-            else:
-                output = model.encode_image(samples)
+            base_model = model.module if hasattr(model, 'module') else model
+            output = base_model.encode_image(samples)
             loss = criterion(output, targets)
+            # extra loss on the temporal path alone (--temporal_loss_weight), see VisionTransformer.temporal_head
+            temporal_logits = getattr(base_model.visual, 'temporal_logits', None)
+            if temporal_weight > 0 and temporal_logits is not None:
+                loss_t = criterion(temporal_logits, targets)
+                metric_logger.update(loss_temporal=loss_t.item())
+                loss = loss + temporal_weight * loss_t
 
         loss_value = loss.item()
 

@@ -437,6 +437,7 @@ class VisionTransformer(nn.Module):
                 adapter: str = 'w-adapter',
                 temporal_pos: str = 'code',
                 sin_scale: float = 0.05,
+                temporal_head: bool = False,
                 ):
         super().__init__()
         if temporal_pos not in ('code', 'clip', 'clip+sin'):
@@ -498,6 +499,15 @@ class VisionTransformer(nn.Module):
         if temporal_pos == 'clip+sin':
             self.temporal_pos_scale = nn.Parameter(torch.tensor(float(sin_scale)))
 
+        # Auxiliary classifier on the temporal feature alone (--temporal_loss_weight > 0). Without it the main
+        # head can lean on the spatial path and leave the temporal path weak: on HMDB51 split 1 the trained
+        # model kept 62% top-1 with the temporal feature replaced by its mean, and shuffling the grid frames
+        # changed nothing. Its loss is added in train_one_epoch; it is not used for prediction.
+        self.temporal_head = None
+        self.temporal_logits = None
+        if temporal_head and self.dual_path and self.num_classes > 0:
+            self.temporal_head = nn.Linear(output_dim, self.num_classes)
+
 
     def forward(self, x: torch.Tensor):
         #Step A: Extract patch embeddings
@@ -551,7 +561,10 @@ class VisionTransformer(nn.Module):
         #Step I: Average the features for each path
         if self.dual_path:
             x = x.reshape(-1, Ts + Tt, x.shape[-1])
-            x = torch.cat([x[:, 0:Tt, :].mean(1), x[:, Tt:, :].mean(1)], dim = -1) # concatenate the temporal and spatial features into a single vector of size output_dim * 2
+            x_t = x[:, 0:Tt, :].mean(1)
+            # auxiliary temporal-only logits, read by train_one_epoch (training only)
+            self.temporal_logits = self.temporal_head(x_t) if self.temporal_head is not None and self.training else None
+            x = torch.cat([x_t, x[:, Tt:, :].mean(1)], dim = -1) # concatenate the temporal and spatial features into a single vector of size output_dim * 2
         else:
             x = x.mean(1)
         #Step J: Final classification
@@ -578,7 +591,8 @@ class CLIP(nn.Module):
                  num_frame: int,
                  adapter: str = 'w-adapter',
                  temporal_pos: str = 'code',
-                 sin_scale: float = 0.05
+                 sin_scale: float = 0.05,
+                 temporal_head: bool = False
                  ):
         super().__init__()
 
@@ -607,6 +621,7 @@ class CLIP(nn.Module):
                 adapter=adapter,
                 temporal_pos=temporal_pos,
                 sin_scale=sin_scale,
+                temporal_head=temporal_head,
             )
 
         self.transformer = Transformer(
@@ -728,7 +743,7 @@ def convert_weights(model: nn.Module):
 
 
 def build_model(state_dict: dict, num_class: int, num_frame: int, adapter: str = 'w-adapter',
-                temporal_pos: str = 'code', sin_scale: float = 0.05):
+                temporal_pos: str = 'code', sin_scale: float = 0.05, temporal_head: bool = False):
     vit = "visual.proj" in state_dict
 
     if vit:
@@ -758,7 +773,7 @@ def build_model(state_dict: dict, num_class: int, num_frame: int, adapter: str =
         image_resolution, vision_layers, vision_width, vision_patch_size,
         context_length, vocab_size, transformer_width, transformer_heads, transformer_layers,
         num_class=num_class, num_frame=num_frame, adapter=adapter,
-        temporal_pos=temporal_pos, sin_scale=sin_scale
+        temporal_pos=temporal_pos, sin_scale=sin_scale, temporal_head=temporal_head
     )
 
     for key in ["input_resolution", "context_length", "vocab_size"]:
