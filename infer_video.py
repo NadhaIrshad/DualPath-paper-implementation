@@ -27,11 +27,15 @@ MEAN = torch.tensor([0.485, 0.456, 0.406]).view(3, 1, 1, 1)
 STD = torch.tensor([0.229, 0.224, 0.225]).view(3, 1, 1, 1)
 
 
-def load_clip(path, num_frames=16, sampling_rate=4, size=224):
+def load_clip(path, num_frames=16, sampling_rate=4, size=224, segment=0, num_segments=1):
     vr = VideoReader(path, ctx=cpu(0))
     n = len(vr)
     span = num_frames * sampling_rate
-    start = max(0, (n - span) // 2)  # centre clip
+    if num_segments == 1:
+        start = max(0, (n - span) // 2)
+    else:
+        span = min(span, n)
+        start = round(segment * (n - span) / (num_segments - 1)) if n > span else 0
     idx = np.clip(np.arange(start, start + span, sampling_rate), 0, n - 1)
     frames = torch.from_numpy(vr.get_batch(idx).asnumpy()).float() / 255.  # T H W C
     frames = frames.permute(3, 0, 1, 2)  # C T H W
@@ -68,14 +72,25 @@ def main():
     p.add_argument('--adapter', default='w-adapter', choices=['w-adapter', 'dualpath-paper', 'dualpath-res'])
     p.add_argument('--temporal_pos', default='code', choices=['code', 'clip', 'clip+sin'])
     p.add_argument('--device', default='cuda')
+    p.add_argument('--classes', default='', help='optional file of class names, one per line')
+    p.add_argument('--num_segments', type=int, default=1, help='number of evenly spaced temporal clips to average')
     args = p.parse_args()
+    if args.num_segments < 1:
+        p.error('--num_segments must be at least 1')
+
+    class_names = None
+    if args.classes:
+        with open(args.classes, encoding='utf-8') as fh:
+            class_names = [line.strip().split(maxsplit=1)[-1] for line in fh if line.strip()]
+        if len(class_names) != args.nb_classes:
+            raise ValueError('class file contains %d names; expected %d' % (len(class_names), args.nb_classes))
 
     num_frame = args.num_frames // 16 + 8
     t0 = time.time()
     model, _ = clip.load('ViT-B/16', device=args.device, num_classes=args.nb_classes, num_frame=num_frame,
                          adapter=args.adapter, temporal_pos=args.temporal_pos)
     if args.ckpt:
-        ck = torch.load(args.ckpt, map_location='cpu')
+        ck = torch.load(args.ckpt, map_location='cpu', weights_only=False)
         ck = ck.get('model', ck.get('module', ck))
         print(model.load_state_dict(ck))
     else:
@@ -85,27 +100,32 @@ def main():
           f'params {sum(p.numel() for p in model.parameters()) / 1e6:.1f}M, '
           f'trainable {sum(p.numel() for p in model.parameters() if p.requires_grad) / 1e6:.2f}M')
 
-    frames, n, fps = load_clip(args.video, args.num_frames, args.sampling_rate)
-    print(f'video: {n} frames @ {fps:.1f} fps -> clip {tuple(frames.shape)} (C,T,H,W)')
-    x = to_dualpath(frames.unsqueeze(0)).to(args.device)
-    print(f'model input: {tuple(x.shape)}  (B*(8 spatial + {num_frame - 8} temporal), C, H, W)')
+    logits_sum = None
+    n = fps = 0
+    total_dt = 0.0
+    for segment in range(args.num_segments):
+        frames, n, fps = load_clip(args.video, args.num_frames, args.sampling_rate,
+                                   segment=segment, num_segments=args.num_segments)
+        x = to_dualpath(frames.unsqueeze(0)).to(args.device)
+        print(f'segment {segment + 1}/{args.num_segments}: clip {tuple(frames.shape)}')
+        with torch.no_grad(), torch.autocast('cuda', enabled=args.device.startswith('cuda')):
+            t0 = time.time()
+            segment_logits = model.encode_image(x).float()
+            if args.device.startswith('cuda'):
+                torch.cuda.synchronize()
+            total_dt += time.time() - t0
+        logits_sum = segment_logits if logits_sum is None else logits_sum + segment_logits
 
-    with torch.no_grad(), torch.autocast('cuda', enabled=args.device.startswith('cuda')):
-        model.encode_image(x)  # warm-up
-        if args.device.startswith('cuda'):
-            torch.cuda.synchronize()
-        t0 = time.time()
-        logits = model.encode_image(x)
-        if args.device.startswith('cuda'):
-            torch.cuda.synchronize()
-        dt = time.time() - t0
-    probs = logits.float().softmax(-1)[0]
+    print(f'video: {n} frames @ {fps:.1f} fps')
+    logits = logits_sum / args.num_segments
+    probs = logits.softmax(-1)[0]
     top = probs.topk(5)
-    print(f'logits {tuple(logits.shape)}, forward {dt * 1000:.1f} ms')
+    print(f'logits {tuple(logits.shape)}, total forward {total_dt * 1000:.1f} ms')
     if args.device.startswith('cuda'):
         print(f'peak GPU mem {torch.cuda.max_memory_allocated() / 2**30:.2f} GB')
     for pr, i in zip(top.values.tolist(), top.indices.tolist()):
-        print(f'  class {i:3d}: {pr:.4f}')
+        name = class_names[i] if class_names is not None else f'class {i}'
+        print(f'  {i:3d} {name}: {pr:.4f}')
 
 
 if __name__ == '__main__':
