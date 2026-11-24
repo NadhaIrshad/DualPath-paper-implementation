@@ -202,6 +202,14 @@ def get_args_parser():
                              "'clip+sin': as 'clip', plus the sine/cosine times a learnable scale")
     parser.add_argument('--sin_scale', default=0.05, type=float,
                         help="starting value of the learnable sine/cosine scale for --temporal_pos clip+sin")
+    # extension A (CLIP_custom/clip/lateral.py); the defaults attach nothing, so the model is the baseline
+    parser.add_argument('--lateral', default='none', choices=['none', 't2s', 's2t', 'both'],
+                        help="cross-path lateral connections: temporal->spatial, spatial->temporal or both")
+    parser.add_argument('--lateral_blocks', default='3,6,9', type=str,
+                        help="comma-separated blocks (1-12) after which the lateral connections run. After block 12 only "
+                             "the [CLS] part has an effect, because the patch tokens are not used after the last block")
+    parser.add_argument('--fusion', default='concat', choices=['concat', 'gate'],
+                        help="'concat': released [temporal | spatial] head input; 'gate': learned per-video path weights")
     parser.add_argument('--inception', default=False, action='store_true', help='whether use INCPETION mean and std'
                                                                                 '(for Jx provided IN-21K pretrain')
 
@@ -334,6 +342,10 @@ def main(args):
     num_frame = int(args.num_frames / 16) + 8
     model, preprocess = clip.load("ViT-B/16", device=device, num_classes=args.nb_classes, num_frame=num_frame, adapter=args.adapter,
                                   temporal_pos=args.temporal_pos, sin_scale=args.sin_scale)
+    if args.lateral != 'none' or args.fusion != 'concat':
+        from CLIP_custom.clip.lateral import add_extension
+        add_extension(model, lateral=args.lateral, fusion=args.fusion,
+                      blocks=[int(b) for b in args.lateral_blocks.split(',') if b.strip()])
 
     if args.fulltune:
         for name, p in model.named_parameters():
