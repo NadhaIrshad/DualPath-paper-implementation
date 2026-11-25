@@ -1,3 +1,41 @@
+"""
+CLIP model definition, modified for DualPath video action recognition.
+
+Big picture
+-----------
+The original CLIP (OpenAI) has an image encoder (ViT or ResNet) and a text encoder.
+This file keeps CLIP's structure but changes the *vision* side so it can classify videos
+by fine-tuning only a few parameters (parameter-efficient transfer learning):
+
+  * The pretrained CLIP weights are FROZEN.
+  * Small "Adapter" modules (bottleneck MLPs) are inserted inside each transformer block,
+    and only those adapters (plus a few embeddings and a classification head) are trained.
+
+DualPath idea (from the paper)
+------------------------------
+Each video clip is fed to the ViT as T = Tt + Ts "images" per video:
+
+  * Spatial path  (Ts = 8 frames): ordinary video frames at full resolution.
+                  They capture *what* appears in the video (appearance).
+  * Temporal path (Tt images):     "grid" images. Several consecutive frames are shrunk and
+                  tiled into ONE image (e.g. 16 frames -> a 4x4 grid). Attention between
+                  patches of the grid then works across time, capturing *motion*.
+
+Both paths run through the SAME frozen ViT weights but use DIFFERENT adapters.
+At the end, the CLS token of each path is averaged over its frames, the two results
+are concatenated, and a small MLP head predicts the action class.
+
+Shape conventions used in comments
+----------------------------------
+  B  = number of videos in the batch
+  T  = total images per video (Tt + Ts)
+  Tt = temporal-path grid images per video, Ts = spatial-path frames per video (always 8 here)
+  N  = number of tokens per image (patches + 1 CLS token); sometimes written N+1
+  D  = token embedding width (e.g. 768 for ViT-B)
+  "LND" = [sequence length, batch, dim] -- the layout nn.MultiheadAttention expects by default
+  "NLD" = [batch, sequence length, dim]
+"""
+
 from collections import OrderedDict
 from typing import Tuple, Union
 
@@ -40,6 +78,7 @@ class TemporalPositionalEmbedding(nn.Module):
             temp = torch.zeros(batch_size, 16, width, width).to(tensor.device) #uses a temporary 16×16 positional grid in which every frame occupies a 4×4 region.
             for i in range(num_frame_per_width ** 2): #assigns the frame number to every element in its 4×4 map.
                 temp[:, i, :, :] = i + 1
+            # Arrange the 16 frame cells into a 4x4 mosaic -> [B, 16, 16]
             temp = temp.reshape(batch_size, num_frame_per_width, num_frame_per_width, width, width)
             temp = temp.permute(0, 1, 3, 2, 4).reshape(batch_size, 16, 16) #temp is a 16×16 matrix
             resize = transforms.Resize((resize_shape, resize_shape)) #CLIP representation contains 14×14 patch tokens rather than 16×16.
@@ -58,21 +97,32 @@ class TemporalPositionalEmbedding(nn.Module):
             width = int(16 / num_frame_per_width)    # resized frame size
             temp = torch.zeros(batch_size, 16 * Tt, width, width).to(tensor.device)
             for i in range((num_frame_per_width ** 2) * Tt):
-                temp[:, i, :, :] = i + 1
+                temp[:, i, :, :] = i + 1             # frame i -> label i+1
             temp = temp.reshape(batch_size, Tt, num_frame_per_width, num_frame_per_width, width, width)
-            temp = temp.permute(0, 1, 2, 4, 3, 5).reshape(batch_size, Tt, 16, 16)
+            temp = temp.permute(0, 1, 2, 4, 3, 5).reshape(batch_size, Tt, 16, 16)  # one 4x4 mosaic per grid
             resize = transforms.Resize((resize_shape, resize_shape))
             temp = resize(temp) # [B, Tt, root(N), root(N)]
-            emb = temp.view(batch_size, Tt, -1)[0]  # [B, Tt, N]
-            emb = torch.cat([torch.tensor([[0.0]]*Tt).to(tensor.device), emb], dim = 1) #[Tt, N]
-            emb = emb.view(-1)  # [TtxN]
-            emb = torch.einsum("i,j->ij", emb, self.inv_freq.to(tensor.device))   # [N, D/2]
+            emb = temp.view(batch_size, Tt, -1)[0]  # [Tt, N-1] (taken from sample 0; identical for all samples)
+            emb = torch.cat([torch.tensor([[0.0]]*Tt).to(tensor.device), emb], dim = 1) # add CLS position 0 -> [Tt, N]
+            emb = emb.view(-1)  # [Tt*N]
+            emb = torch.einsum("i,j->ij", emb, self.inv_freq.to(tensor.device))   # [Tt*N, D/2]
             emb = torch.stack((emb.sin(), emb.cos()), dim = -1)
-            emb = torch.flatten(emb, -2, -1).reshape(Tt, N, -1)
-            return emb.repeat(batch_size, 1, 1, 1)
+            emb = torch.flatten(emb, -2, -1).reshape(Tt, N, -1)                  # [Tt, N, D]
+            return emb.repeat(batch_size, 1, 1, 1)                               # [B, Tt, N, D]
 
 
 class Adapter(nn.Module):
+    """
+    A small bottleneck MLP that is inserted into the frozen transformer and trained.
+
+        x -> (optional LayerNorm) -> Linear(D -> bottleneck) -> GELU -> Dropout
+          -> Linear(bottleneck -> D) -> * scale -> (optional LayerNorm) -> (+ residual)
+
+    With init_option="lora", `up_proj` starts at ZERO, so at the start of training the adapter
+    outputs exactly 0. This means the model initially behaves like the original pretrained CLIP,
+    and the adapter gradually learns a correction.
+    """
+
     def __init__(self,
                  d_model: int = 768,
                  bottleneck: int = 128, #down projection size
@@ -96,14 +146,15 @@ class Adapter(nn.Module):
         else:
             self.scale = float(adapter_scalar)
 
-        self.down_proj = nn.Linear(self.n_embd, self.down_size)
+        self.down_proj = nn.Linear(self.n_embd, self.down_size)   # D -> bottleneck
         self.non_linear_func = nn.GELU()
-        self.up_proj = nn.Linear(self.down_size, self.n_embd)
+        self.up_proj = nn.Linear(self.down_size, self.n_embd)     # bottleneck -> D
 
         self.dropout = dropout
         if init_option == "bert":
             raise NotImplementedError
         elif init_option == "lora":
+            # LoRA-style init: down_proj random, up_proj zero -> adapter output is 0 at the start
             with torch.no_grad():
                 nn.init.kaiming_uniform_(self.down_proj.weight, a=math.sqrt(5))
                 nn.init.zeros_(self.up_proj.weight)
@@ -118,10 +169,10 @@ class Adapter(nn.Module):
         if self.adapter_layernorm_option == 'in':
             x = self.adapter_layer_norm_before(x)
 
-        down = self.down_proj(x)
+        down = self.down_proj(x)                  # [.., D] -> [.., bottleneck]
         down = self.non_linear_func(down)
         down = nn.functional.dropout(down, p=self.dropout, training=self.training)
-        up = self.up_proj(down)
+        up = self.up_proj(down)                   # [.., bottleneck] -> [.., D]
 
         up = up * self.scale
 
@@ -136,7 +187,13 @@ class Adapter(nn.Module):
         return output
 
 
+# ----------------------------------------------------------------------------------------------
+# ResNet image encoder (unchanged from original CLIP). Only used if a ResNet CLIP checkpoint
+# (e.g. RN50) is loaded. The DualPath method uses the ViT encoder further below.
+# ----------------------------------------------------------------------------------------------
+
 class Bottleneck(nn.Module):
+    """Standard ResNet bottleneck block (1x1 -> 3x3 -> 1x1 conv) with CLIP's anti-aliased downsampling."""
     expansion = 4
 
     def __init__(self, inplanes, planes, stride=1):
@@ -179,12 +236,17 @@ class Bottleneck(nn.Module):
         if self.downsample is not None:
             identity = self.downsample(x)
 
-        out += identity
+        out += identity          # residual connection
         out = self.relu3(out)
         return out
 
 
 class AttentionPool2d(nn.Module):
+    """
+    Replaces ResNet's final global average pool with one attention layer:
+    the mean of all spatial features acts as the query and attends over every spatial position.
+    """
+
     def __init__(self, spacial_dim: int, embed_dim: int, num_heads: int, output_dim: int = None):
         super().__init__()
         self.positional_embedding = nn.Parameter(torch.randn(spacial_dim ** 2 + 1, embed_dim) / embed_dim ** 0.5)
@@ -196,10 +258,10 @@ class AttentionPool2d(nn.Module):
 
     def forward(self, x):
         x = x.flatten(start_dim=2).permute(2, 0, 1)  # NCHW -> (HW)NC
-        x = torch.cat([x.mean(dim=0, keepdim=True), x], dim=0)  # (HW+1)NC
+        x = torch.cat([x.mean(dim=0, keepdim=True), x], dim=0)  # (HW+1)NC  (prepend the mean token)
         x = x + self.positional_embedding[:, None, :].to(x.dtype)  # (HW+1)NC
         x, _ = F.multi_head_attention_forward(
-            query=x[:1], key=x, value=x,
+            query=x[:1], key=x, value=x,          # only the mean token is used as the query
             embed_dim_to_check=x.shape[-1],
             num_heads=self.num_heads,
             q_proj_weight=self.q_proj.weight,
@@ -217,7 +279,7 @@ class AttentionPool2d(nn.Module):
             training=self.training,
             need_weights=False
         )
-        return x.squeeze(0)
+        return x.squeeze(0)   # [N, output_dim]
 
 
 class ModifiedResNet(nn.Module):
@@ -283,8 +345,13 @@ class ModifiedResNet(nn.Module):
         return x
 
 
+# ----------------------------------------------------------------------------------------------
+# Transformer building blocks (shared by the ViT image encoder and the text encoder)
+# ----------------------------------------------------------------------------------------------
+
 class LayerNorm(nn.LayerNorm):
     """Subclass torch's LayerNorm to handle fp16."""
+    # Computes the norm in float32 for numerical stability, then casts back to the input dtype.
 
     def forward(self, x: torch.Tensor):
         orig_type = x.dtype
@@ -293,14 +360,33 @@ class LayerNorm(nn.LayerNorm):
 
 
 class QuickGELU(nn.Module):
+    """Fast approximation of GELU used by the original CLIP weights."""
     def forward(self, x: torch.Tensor):
         return x * torch.sigmoid(1.702 * x)
 
 
 class ResidualAttentionBlock(nn.Module):
+    """
+    One transformer layer. Standard (pre-norm) form, as in original CLIP:
+
+        x = x + Attention(LN1(x))
+        x = x + MLP(LN2(x))
+
+    The `adapter` argument selects where trainable adapters are added:
+      None             -> plain frozen CLIP block (also used for the text encoder)
+      'w-adapter'      -> the authors' released DualPath code
+      'dualpath-paper' -> DualPath exactly as the equations in the paper (Eq. 7 and Eq. 9)
+      'dualpath-res'   -> paper variant whose temporal adapters also keep the frozen output
+
+    In the dual-path modes the incoming tokens contain BOTH paths for every video. They are split
+    into temporal tokens (first Tt images of each video) and spatial tokens (last Ts images),
+    processed with the SAME frozen attention/MLP weights but DIFFERENT adapters, then re-joined.
+    """
+
     def __init__(self, d_model: int, n_head: int, num_frames: int, attn_mask: torch.Tensor = None, adapter: str = None):
         super().__init__()
 
+        # ---- Frozen pretrained CLIP parts ----
         self.attn = nn.MultiheadAttention(d_model, n_head)
         self.ln_1 = LayerNorm(d_model)
         self.mlp = nn.Sequential(OrderedDict([
@@ -309,16 +395,18 @@ class ResidualAttentionBlock(nn.Module):
             ("c_proj", nn.Linear(d_model * 4, d_model))
         ]))
         self.ln_2 = LayerNorm(d_model)
-        self.attn_mask = attn_mask
-        self.num_frames = num_frames
+        self.attn_mask = attn_mask          # causal mask for the text encoder; None for the image encoder
+        self.num_frames = num_frames        # T = Tt + Ts images per video
 
+        # ---- New trainable adapters (naming: s_ = spatial path, t_ = temporal path) ----
         self.adapter = adapter
         if self.adapter == 'w-adapter':
-            self.t_adapter_attn_b = Adapter(d_model=d_model, bottleneck=int(0.25 * d_model), dropout=0.1, adapter_layernorm_option=None)
-            self.s_adapter_attn = Adapter(d_model=d_model, bottleneck=int(0.25 * d_model), dropout=0.1, adapter_layernorm_option=None)
-            self.t_adapter_attn = Adapter(d_model=d_model, bottleneck=int(0.25 * d_model), dropout=0.1, adapter_layernorm_option=None)
-            self.s_adapter_mlp = Adapter(d_model=d_model, bottleneck=int(0.25 * d_model), dropout=0.1, adapter_layernorm_option=None)
-            self.t_adapter_mlp = Adapter(d_model=d_model, bottleneck=int(0.25 * d_model), dropout=0.1, adapter_layernorm_option=None)
+            # bottleneck = D/4 (e.g. 192 for D=768)
+            self.t_adapter_attn_b = Adapter(d_model=d_model, bottleneck=int(0.25 * d_model), dropout=0.1, adapter_layernorm_option=None)  # temporal, BEFORE attention
+            self.s_adapter_attn = Adapter(d_model=d_model, bottleneck=int(0.25 * d_model), dropout=0.1, adapter_layernorm_option=None)    # spatial, parallel to attention
+            self.t_adapter_attn = Adapter(d_model=d_model, bottleneck=int(0.25 * d_model), dropout=0.1, adapter_layernorm_option=None)    # temporal, AFTER attention
+            self.s_adapter_mlp = Adapter(d_model=d_model, bottleneck=int(0.25 * d_model), dropout=0.1, adapter_layernorm_option=None)     # spatial, parallel to MLP
+            self.t_adapter_mlp = Adapter(d_model=d_model, bottleneck=int(0.25 * d_model), dropout=0.1, adapter_layernorm_option=None)     # temporal, AFTER MLP
         elif self.adapter in ('dualpath-paper', 'dualpath-res'):
             # paper configuration: parallel adapters in the spatial path (Eq. 7), serial adapters in the temporal path (Eq. 9)
             # 'dualpath-res' uses the same adapters; its serial adapters keep the frozen layer's output (see forward)
@@ -328,25 +416,35 @@ class ResidualAttentionBlock(nn.Module):
             self.t_adapter_mlp = Adapter(d_model=d_model, bottleneck=128, dropout=0.1, adapter_layernorm_option=None)
 
     def attention(self, x: torch.Tensor):
+        """Self-attention over the tokens of each image. x is [L, batch, D] (LND)."""
         self.attn_mask = self.attn_mask.to(dtype=x.dtype, device=x.device) if self.attn_mask is not None else None
         return self.attn(x, x, x, need_weights=False, attn_mask=self.attn_mask)[0]
 
     def forward(self, x: torch.Tensor):
+        # x arrives as [N (tokens), B*T (images), D]
+
         if self.adapter == None:
+            # ---- Plain CLIP block (no adapters) ----
             x = x + self.attention(self.ln_1(x))
             x = x + self.mlp(self.ln_2(x))
             return x
+
         elif self.adapter == 'w-adapter':
+            # ---- DualPath as implemented in the authors' released code ----
             T = self.num_frames
-            Ts = 8
-            Tt = int(T - Ts)
+            Ts = 8                     # spatial frames per video
+            Tt = int(T - Ts)           # temporal grid images per video
             B, N, D = int(x.shape[1] / (T)), x.shape[0], x.shape[2]
+            # Save the un-normalised inputs of each path for the residual connections
             x_t_residual = x.reshape(N, B, T, D)[:, :, 0:Tt, :].reshape(N, -1, D)
             x_s_residual = x.reshape(N, B, T, D)[:, :, Tt:, :].reshape(N, -1, D)
             x = self.ln_1(x)
+            # Split images into the two paths. Per video: first Tt images = temporal, rest = spatial.
             x = x.reshape(N, B, T, D)
             x_s = x[:, :, Tt:, :].reshape(N, -1, D)  # [N+1, B*Ts, D]
             x_t = x[:, :, 0:Tt, :].reshape(N, -1, D) # [N+1, B*Tt, D]
+
+            # -- Temporal path: adapters in SERIES (adapter -> attention -> adapter) --
             x_t = self.t_adapter_attn_b(x_t, add_residual=False)
             x_t = self.attention(x_t)
             x_t = self.t_adapter_attn(x_t)
@@ -356,22 +454,27 @@ class ResidualAttentionBlock(nn.Module):
             x_t = self.mlp(x_t)
             x_t = self.t_adapter_mlp(x_t) + x_t_residual2
 
+            # -- Spatial path: adapters in PARALLEL (frozen output + adapter output + residual) --
             x_s_adapt = self.s_adapter_attn(x_s)
             x_s = self.attention(x_s) + x_s_adapt + x_s_residual
             x_s_residual2 = x_s
             x_s = self.ln_2(x_s)
             x_s_mlp = self.s_adapter_mlp(x_s)
             x_s = self.mlp(x_s) + x_s_mlp + x_s_residual2
+
+            # Put the two paths back together in the original order: [temporal..., spatial...] per video
             x = torch.cat([x_t.reshape(N, B, -1, D), x_s.reshape(N, B, -1, D)], dim=2).reshape(N, -1, D)
             return x
+
         elif self.adapter in ('dualpath-paper', 'dualpath-res'):
+            # ---- DualPath following the paper's equations ----
             T = self.num_frames
             Ts = 8
             Tt = int(T - Ts)
             B, N, D = int(x.shape[1] / (T)), x.shape[0], x.shape[2]
             x = x.reshape(N, B, T, D)
-            h_t = x[:, :, 0:Tt, :].reshape(N, -1, D)  # [N+1, B*Tt, D]
-            h_s = x[:, :, Tt:, :].reshape(N, -1, D)   # [N+1, B*Ts, D]
+            h_t = x[:, :, 0:Tt, :].reshape(N, -1, D)  # [N+1, B*Tt, D]  temporal-path tokens
+            h_s = x[:, :, Tt:, :].reshape(N, -1, D)   # [N+1, B*Ts, D]  spatial-path tokens
 
             if self.adapter == 'dualpath-paper':
                 # PROBLEM 1 -- temporal path, Eq. 9 as written (serial adapter A, no skip around it):
@@ -407,11 +510,14 @@ class ResidualAttentionBlock(nn.Module):
             n_s = self.ln_2(z_s)
             h_s = z_s + self.mlp(n_s) + self.s_adapter_mlp(n_s)
 
+            # Re-join the paths: [temporal..., spatial...] per video -> [N+1, B*T, D]
             x = torch.cat([h_t.reshape(N, B, -1, D), h_s.reshape(N, B, -1, D)], dim=2).reshape(N, -1, D)
             return x
 
 
 class Transformer(nn.Module):
+    """A stack of `layers` ResidualAttentionBlocks applied one after another."""
+
     def __init__(self, width: int, layers: int, heads: int, num_frames: int, attn_mask: torch.Tensor = None, adapter: str = None):
         super().__init__()
         self.width = width
@@ -425,15 +531,28 @@ class Transformer(nn.Module):
 
 
 class VisionTransformer(nn.Module):
+    """
+    CLIP's ViT image encoder, extended into a video classifier.
+
+    Input : [B*T, 3, H, W]  -- for each video, Tt temporal grid images followed by Ts=8 spatial frames
+    Output: [B, num_class]  -- class scores (logits)
+
+    Steps:
+      1. Cut every image into patches and embed them (conv1), prepend a CLS token.
+      2. Add positional embeddings (different ones for the temporal and spatial paths).
+      3. Run the (frozen + adapters) transformer.
+      4. Take each image's CLS token, project it, average per path, concatenate, classify.
+    """
+
     def __init__(self,
-                input_resolution: int,
-                patch_size: int,
-                width: int,
-                layers: int,
-                heads: int,
-                output_dim: int,
-                num_class: int,
-                num_frame: int,
+                input_resolution: int,   # image size, e.g. 224
+                patch_size: int,         # e.g. 16 for ViT-B/16
+                width: int,              # D, token dimension
+                layers: int,             # number of transformer blocks
+                heads: int,              # attention heads
+                output_dim: int,         # size of CLIP's projected embedding (e.g. 512)
+                num_class: int,          # number of action classes
+                num_frame: int,          # T = Tt + Ts images per video
                 adapter: str = 'w-adapter',
                 temporal_pos: str = 'code',
                 sin_scale: float = 0.05,
@@ -450,7 +569,9 @@ class VisionTransformer(nn.Module):
         self.conv1 = nn.Conv2d(in_channels=3, out_channels=width, kernel_size=patch_size, stride=patch_size, bias=False) #Patch embedding using a convolution
 
         scale = width ** -0.5
-        self.class_embedding = nn.Parameter(scale * torch.randn(width))
+        self.class_embedding = nn.Parameter(scale * torch.randn(width))  # the learnable CLS token
+        # CLIP's pretrained (learnable) positional embedding: one vector per patch position + CLS.
+        # Used for the SPATIAL path.
         self.positional_embedding = nn.Parameter(scale * torch.randn((input_resolution // patch_size) ** 2 + 1, width))
         self.ln_pre = LayerNorm(width)
 
@@ -459,6 +580,10 @@ class VisionTransformer(nn.Module):
         self.ln_post = LayerNorm(width)
         self.proj = nn.Parameter(scale * torch.randn(width, output_dim)) #transform the final transformer class-token features from 768 dimensions to CLIP's 512-dimensional output space.
 
+        # Classification head. Input is 2*output_dim because the temporal-path and spatial-path
+        # features are concatenated. (Both branches below are currently identical.)
+        # Note: for non-dual-path adapters the forward pass produces only output_dim features,
+        # which would not match this head's input size.
         self.num_classes = num_class
         if adapter == 'w-adapter':
             # CLASSIFICATION HEAD: The model combines two feature vectors (spatial and temporal) into a single vector of size output_dim, which is then passed through a linear layer to produce the final class predictions. If num_classes is 0, it uses an identity mapping instead of a linear layer.
@@ -518,7 +643,7 @@ class VisionTransformer(nn.Module):
         x = torch.cat([self.class_embedding.to(x.dtype) + torch.zeros(x.shape[0], 1, x.shape[-1], dtype=x.dtype, device=x.device), x], dim=1)  # shape = [*, grid ** 2 + 1, width]
         #Step C: Separate the temporal and spatial inputs
         if self.dual_path:
-            GB, N, D = x.shape
+            GB, N, D = x.shape                 # GB = B*T
             Ts = 8
             Tt = int(self.num_frames - 8)
             x = x.reshape(int(GB / self.num_frames), self.num_frames, N, D)
@@ -533,20 +658,24 @@ class VisionTransformer(nn.Module):
             #               so the explicit frame index is kept but at about the size of CLIP's own embedding.
         #Step D: Add temporal positional embeddings    
             if self.temporal_pos == 'code':
+                # sin/cos frame-index encoding + learnable grid embedding
                 x[:, 0:Tt, :, :] = x[:, 0:Tt, :, :] + self.temporal_positional_embedding(x[:, 0:Tt, :, :]) + self.spatial_positional_embedding.expand(int(GB / self.num_frames), Tt, -1, -1)
             elif self.temporal_pos == 'clip':
+                # learnable grid embedding only
                 x[:, 0:Tt, :, :] = x[:, 0:Tt, :, :] + self.spatial_positional_embedding.expand(int(GB / self.num_frames), Tt, -1, -1)
             else:
+                # 'clip+sin': learnable grid embedding + (learnable scale) * sin/cos frame-index encoding
                 x[:, 0:Tt, :, :] = x[:, 0:Tt, :, :] + self.temporal_pos_scale * self.temporal_positional_embedding(x[:, 0:Tt, :, :]) + self.spatial_positional_embedding.expand(int(GB / self.num_frames), Tt, -1, -1)
         #Step E: Add spatial positional embeddings    
             # spatial path: the 8 single frames get CLIP's own positional embedding, exactly as in pretraining
             x[:, Tt:, :, :] = (x[:, Tt:, :, :].reshape(-1, N, D) + self.positional_embedding.to(x.dtype)).reshape(int(GB / self.num_frames), 8, N, D)
-            x = x.reshape(-1, N, D)
+            x = x.reshape(-1, N, D)            # back to [B*T, N, D]
         else:
             x = x + self.positional_embedding.to(x.dtype)
         #Step F: Apply layer normalization and the transformer
         x = self.ln_pre(x)
 
+        # ---- 3. Transformer ----
         x = x.permute(1, 0, 2)  # NLD -> LND
         x = self.transformer(x)
         x = x.permute(1, 0, 2)  # LND -> NLD    [B*T, N+1, D] This transformer implementation expects the token sequence dimension first.
@@ -556,7 +685,7 @@ class VisionTransformer(nn.Module):
         x = self.ln_post(x[:, 0, :])    # [B*T, 1, D]
         #Step H: Apply CLIP's projection
         if self.proj is not None:
-            x = x @ self.proj
+            x = x @ self.proj   # [B*T, output_dim]
 
         #Step I: Average the features for each path
         if self.dual_path:
@@ -574,6 +703,14 @@ class VisionTransformer(nn.Module):
 
 
 class CLIP(nn.Module):
+    """
+    Full CLIP model = image encoder (self.visual) + text encoder (self.transformer, etc.).
+
+    For video classification in this project only `self.visual` matters: training code
+    calls encode_image(), which returns class logits. The text encoder is still built so that
+    the pretrained checkpoint loads cleanly, but it is frozen and not used for classification.
+    """
+
     def __init__(self,
                  embed_dim: int,
                  # vision
@@ -598,6 +735,7 @@ class CLIP(nn.Module):
 
         self.context_length = context_length
 
+        # A tuple of layer counts means a ResNet checkpoint; an int means a ViT checkpoint
         if isinstance(vision_layers, (tuple, list)):
             vision_heads = vision_width * 32 // 64
             self.visual = ModifiedResNet(
@@ -624,6 +762,7 @@ class CLIP(nn.Module):
                 temporal_head=temporal_head,
             )
 
+        # Text encoder: plain transformer (adapter=None) with a causal attention mask
         self.transformer = Transformer(
             width=transformer_width,
             layers=transformer_layers,
@@ -638,11 +777,12 @@ class CLIP(nn.Module):
         self.ln_final = LayerNorm(transformer_width)
 
         self.text_projection = nn.Parameter(torch.empty(transformer_width, embed_dim))
-        self.logit_scale = nn.Parameter(torch.ones([]) * np.log(1 / 0.07))
+        self.logit_scale = nn.Parameter(torch.ones([]) * np.log(1 / 0.07))   # learnable temperature for CLIP's contrastive loss
 
         self.initialize_parameters()
 
     def initialize_parameters(self):
+        # Random init (from original CLIP). Mostly overwritten afterwards by the pretrained checkpoint.
         nn.init.normal_(self.token_embedding.weight, std=0.02)
         nn.init.normal_(self.positional_embedding, std=0.01)
 
@@ -674,6 +814,7 @@ class CLIP(nn.Module):
     def build_attention_mask(self):
         # lazily create causal attention mask, with full attention between the vision tokens
         # pytorch uses additive attention mask; fill with -inf
+        # (each text token may only attend to itself and earlier tokens)
         mask = torch.empty(self.context_length, self.context_length)
         mask.fill_(float("-inf"))
         mask.triu_(1)  # zero out the lower diagonal
@@ -684,6 +825,7 @@ class CLIP(nn.Module):
         return self.visual.conv1.weight.dtype
 
     def encode_image(self, image):
+        # In this project this returns class logits [B, num_class] (see VisionTransformer.forward)
         return self.visual(image.type(self.dtype))
 
     def encode_text(self, text):
@@ -702,6 +844,7 @@ class CLIP(nn.Module):
         return x
 
     def forward(self, image, text):
+        # Original CLIP image-text matching (not used for video classification here)
         image_features = self.encode_image(image)
         text_features = self.encode_text(text)
 
@@ -720,6 +863,7 @@ class CLIP(nn.Module):
 
 def convert_weights(model: nn.Module):
     """Convert applicable model parameters to fp16"""
+    # (Currently not called -- see the commented-out line in build_model.)
 
     def _convert_weights_to_fp16(l):
         if isinstance(l, (nn.Conv1d, nn.Conv2d, nn.Linear)):
@@ -776,13 +920,15 @@ def build_model(state_dict: dict, num_class: int, num_frame: int, adapter: str =
         temporal_pos=temporal_pos, sin_scale=sin_scale, temporal_head=temporal_head
     )
 
+    # These are metadata entries in the checkpoint, not weights
     for key in ["input_resolution", "context_length", "vocab_size"]:
         if key in state_dict:
             del state_dict[key]
 
     # convert_weights(model)
+    # strict=False: new modules (adapters, head, ...) are absent from the checkpoint, which is fine
     model.load_state_dict(state_dict, strict=False)
-    msg = load_checkpoint(model, state_dict)
+    msg = load_checkpoint(model, state_dict)   # loads again, but this time keeps the list of missing keys
     if temporal_pos != 'code' and isinstance(model.visual, VisionTransformer):
         # FIX 2: start the temporal path's learnable embedding (named spatial_positional_embedding) from CLIP's
         # pretrained positional embedding instead of random values, so the grid image enters the frozen
@@ -794,18 +940,19 @@ def build_model(state_dict: dict, num_class: int, num_frame: int, adapter: str =
     # temporal_pos_scale), the class token, and every positional embedding. The 'positional_embedding' match
     # also unfreezes CLIP's own embedding used by the spatial path.
     for name, p in model.named_parameters():
-        p.requires_grad = False
-        if name in msg.missing_keys:
+        p.requires_grad = False                     # freeze everything by default
+        if name in msg.missing_keys:                # new parameters (adapters, head, temporal_pos_scale, ...)
             p.requires_grad = True
-        if 'class_embedding' in name:
+        if 'class_embedding' in name:               # CLS token
             p.requires_grad = True
-        if 'spatial_positional_embedding' in name:
+        if 'spatial_positional_embedding' in name:  # temporal-path learnable embedding
             p.requires_grad = True
-        if 'positional_embedding' in name:
+        if 'positional_embedding' in name:          # matches ALL positional embeddings (visual + text)
             p.requires_grad = True
     return model
 
 def load_checkpoint(model, state_dict, strict=False):
+    """Load weights and return the result, which lists missing_keys and unexpected_keys."""
     # state_dict = load_state_dict(checkpoint_path)
     # resize_pos_embed(state_dict, model)
     incompatible_keys = model.load_state_dict(state_dict, strict=strict)
