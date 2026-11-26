@@ -3,3 +3,4 @@ runs/__pycache__/
 *.pyc
 runs/
 CLIP_custom/clip/__pycache__/
+CLIP_custom/clip/arrow.py
