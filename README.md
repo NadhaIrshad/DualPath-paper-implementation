@@ -27,7 +27,6 @@ Extensions, on top of the last row:
 | Frame differences (B) | 67.91 | 91.90 | `--temporal_input diff` |
 | Lateral connections (A) | 68.04 | 91.76 | `--lateral t2s` |
 | **Frame differences + lateral connections** | **69.02** | 91.96 | `--temporal_input diff --lateral t2s` |
-| + arrow-of-time head (D) | 68.10 | 92.29 | `--temporal_input diff --lateral t2s --arrow_weight 0.5` |
 
 Seed-to-seed noise is about ±0.5–1 point, so only frame differences + lateral connections is clearly above the
 baseline, and only just. Diving-48 (1×1 view, 15 epochs, Table A1 settings): A+B+D 29.48 / 63.65; the matching
