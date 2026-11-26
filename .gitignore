@@ -1,2 +1,3 @@
 data/
-runs/
+runs/__pycache__/
+*.pyc

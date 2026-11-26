@@ -586,6 +586,8 @@ def main():
     p.add_argument('--nb_classes', type=int, default=51)
     p.add_argument('--num_frames', type=int, default=16)
     p.add_argument('--sampling_rate', type=int, default=4)
+    p.add_argument('--temporal_sampling', default='random_rate', choices=['random_rate', 'fixed'],
+                   help="as in training: with 'fixed', videos shorter than num_frames*sampling_rate are spread evenly")
     p.add_argument('--device', default='cuda')
     p.add_argument('--attn', default='all', choices=['last', 'rollout', 'similarity', 'both', 'all'],
                    help='which attention scene(s) to show; both = last + rollout, all = all three')
@@ -602,7 +604,8 @@ def main():
     true_id = by_name.get(label)
 
     # the exact model input, as in infer_video.py
-    clip_t, n, fps = iv.load_clip(args.video, args.num_frames, args.sampling_rate)   # [3, 16, 224, 224]
+    clip_t, n, fps = iv.load_clip(args.video, args.num_frames, args.sampling_rate,
+                                 spread_short=args.temporal_sampling == 'fixed')   # [3, 16, 224, 224]
     res = run_model(args, clip_t)
     top = res['probs'].topk(5)
     print('top-5:', ', '.join('%s %.4f' % (names.get(c, c), p_) for p_, c in zip(top.values.tolist(), top.indices.tolist())))
@@ -612,6 +615,8 @@ def main():
     span = args.num_frames * args.sampling_rate
     start = max(0, (n - span) // 2)
     idx = np.clip(np.arange(start, start + span, args.sampling_rate), 0, n - 1)
+    if args.temporal_sampling == 'fixed' and n < span:
+        idx = np.linspace(0, n - 1, num=args.num_frames).round().astype(np.int64)
     step = max(1, int(math.ceil(n / 120)))         # play the video back in about 8 s
     raw_idx = list(range(0, n, step))
     raw = np.ascontiguousarray(vr.get_batch(raw_idx).asnumpy()[..., ::-1])

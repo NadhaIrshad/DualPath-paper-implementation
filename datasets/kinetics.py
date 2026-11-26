@@ -19,6 +19,18 @@ from datasets.videomae_transforms import GroupMultiScaleCrop, GroupNormalize, St
 from timm.data.constants import IMAGENET_INCEPTION_MEAN, IMAGENET_INCEPTION_STD, IMAGENET_DEFAULT_MEAN, IMAGENET_DEFAULT_STD
 from .rand_erase import RandomErasing
 
+# =======================================================================================================
+# Loads videos and turns them into 16-frame clips. Adapted from VideoMAE's video classification loader.
+# Only VideoClsDataset is used (main_clip.py builds the train / val / test datasets from it through
+# datasets/video_datasets.py). The VideoMAE class, DataAugmentationForVideoMAE and build_training_dataset
+# at the end of the file are leftover pretraining code and never run.
+#
+#   STEP 1  __init__          read the csv list, set up the transforms per mode (train / validation / test)
+#   STEP 2  loadvideo_decord  open the video, choose the frame indices (frame gap, window position)
+#   STEP 3  __getitem__       return one item: a clip [3, 16, 224, 224] + label (+ view numbers for test)
+#   STEP 4  _aug_frame        training augmentation (RandAugment, normalise, crop, flip, "grayscale", erasing)
+# =======================================================================================================
+
 class VideoClsDataset(Dataset):
     """Load your own video classification dataset.
 
@@ -34,6 +46,8 @@ class VideoClsDataset(Dataset):
                  frame_sample_rate=2, crop_size=224, short_side_size=256,
                  new_height=256, new_width=340, keep_aspect_ratio=True,
                  num_segment=1, num_crop=1, test_num_segment=10, test_num_crop=3,args=None):
+        # STEP 1: setup. Training turns on augmentation (and random erasing if reprob > 0); validation and
+        # test use fixed transforms (resize the short side, crop, normalise with ImageNet mean/std).
         self.anno_path = anno_path
         self.data_path = data_path
         self.mode = mode
@@ -83,6 +97,7 @@ class VideoClsDataset(Dataset):
                 self.data_transform = None
 
         elif (mode == 'validation'):
+            # validation (per-epoch test): resize short side to 224, centre crop 224, normalise
             self.data_transform = video_transforms.Compose([
                 video_transforms.Resize(self.short_side_size, interpolation='bilinear'),
                 video_transforms.CenterCrop(size=(self.crop_size, self.crop_size)),
@@ -100,6 +115,7 @@ class VideoClsDataset(Dataset):
                                            std=IMAGENET_INCEPTION_STD if args.inception else IMAGENET_DEFAULT_STD)
             ])
             # list every (video, temporal clip ck, spatial crop cp) combination as a separate item
+            # (HMDB51: 1,530 videos x 2 clips x 3 crops = 9,180 items; merge() regroups them per video)
             self.test_seg = []
             self.test_dataset = []
             self.test_label_array = []
@@ -112,6 +128,12 @@ class VideoClsDataset(Dataset):
                         self.test_seg.append((ck, cp))
 
     def __getitem__(self, index):
+        # STEP 3: one item.
+        #   train       load frames (STEP 2) -> _aug_frame (STEP 4) -> (clip [3, 16, 224, 224], label, index)
+        #   validation  load frames -> resize, centre crop, normalise -> (clip, label, name)
+        #   test        load the whole video -> cut out clip chunk_nb (time) and crop split_nb (space)
+        #               -> (clip, label, name, chunk_nb, split_nb)
+        # An unreadable video is replaced by a random other one (with a warning).
         if self.mode == 'train':
             args = self.args
             scale_t = 1
@@ -219,6 +241,13 @@ class VideoClsDataset(Dataset):
         horizontal flip (not for SSv2, where left/right matters), optional random erasing.
         The same random transform is applied to every frame of the clip.
         Input [T, H, W, C] uint8 -> output [C, T, crop, crop] float."""
+        # STEP 4: training augmentation, in order:
+        #   4a RandAugment: 2 random operations at magnitude 10 of 10 (--aa rand), same for every frame
+        #   4b normalise with ImageNet mean/std (inherited from VideoMAE; CLIP was trained with other values)
+        #   4c spatial_sampling: random resized crop (8-100% of the area, aspect 3:4-4:3) -> 224,
+        #      horizontal flip (50%), "grayscale" (20%, BUGGY: mixes frames 0-2, see spatial_sampling),
+        #      colour jitter (does nothing: strengths are 0)
+        #   4d random erasing (if reprob > 0): per frame by default, per clip with --temporal_input diff/mix
 
         aug_transform = video_transforms.create_random_augment(
             input_size=(self.crop_size, self.crop_size),
@@ -261,7 +290,16 @@ class VideoClsDataset(Dataset):
             motion_shift=False
         )
 
-        if self.rand_erase:
+        if self.rand_erase and getattr(args, 'temporal_input', 'rgb') != 'rgb':
+            # --temporal_input diff/mix: the same boxes with the same noise in every frame, so erasing does not
+            # create fake motion in the frame differences (the default below erases each frame independently)
+            C, T, H, W = buffer.shape
+            mask = torch.ones(1, H, W)
+            RandomErasing(args.reprob, mode='const', max_count=args.recount, num_splits=args.recount,
+                          device="cpu")(mask)
+            noise = torch.empty(C, 1, H, W).normal_()
+            buffer = buffer * mask + noise * (1 - mask)
+        elif self.rand_erase:
             erase_transform = RandomErasing(
                 args.reprob,
                 mode=args.remode,
@@ -277,6 +315,13 @@ class VideoClsDataset(Dataset):
 
     def loadvideo_decord(self, sample, sample_rate_scale=1):
         """Load video content using Decord. Returns frames as [T, H, W, C] uint8, or [] if unreadable."""
+        # STEP 2: choose the frames.
+        #   train (released)        random gap from {1, 2, 4, 8} per video, window of 16 x gap frames at a random place
+        #   train (--temporal_sampling fixed)  gap = --sampling_rate (8), window at a random place
+        #   short video             released: spread out and repeat the last frame (action looks frozen at the end)
+        #                           fixed:    16 evenly spaced frames over the whole video, no repeats
+        #   validation              gap = --sampling_rate, window at a random place (varies a little run to run)
+        #   test                    the whole video at gap --sampling_rate; __getitem__ cuts the clips out
         fname = sample
 
         if not (os.path.exists(fname)):
@@ -418,7 +463,14 @@ def spatial_sampling(
             )
         if random_horizontal_flip:
             frames, _ = video_transforms.horizontal_flip(0.5, frames)
+        # BUG (released code): grayscale() expects [T, C, H, W], but _aug_frame passes [C, T, H, W]. So in 20%
+        # of training clips it does not remove colour: it replaces frames 0, 1 and 2 with one blend of them
+        # (0.299 x frame 2 + 0.587 x frame 1 + 0.114 x frame 0), in every channel. The first three cells of the
+        # temporal grid then show no motion, and spatial frames 0 and 2 are blended. Checked on a synthetic
+        # clip on 2026-11-26. Training only; testing is unaffected. Not fixed, so results stay comparable.
         frames = video_transforms.grayscale(0.2, frames)
+        # colour jitter does nothing here: it is called with brightness/contrast/saturation strengths of 0,
+        # so every adjustment factor is exactly 1 (output == input).
         frames = video_transforms.color_jitter(frames)
     else:
         # The testing is deterministic and no jitter should be performed.

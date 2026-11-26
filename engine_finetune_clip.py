@@ -23,10 +23,25 @@ from timm.utils import accuracy
 
 import util.misc as misc
 import util.lr_sched as lr_sched
+from temporal_input import from_args as temporal_input  # extension B: rgb / diff / mix grid
 from torchvision import transforms
 import cv2
 from PIL import Image
 import torch.nn as nn
+
+# =======================================================================================================
+# What happens to each batch. main_clip.py calls these four functions:
+#   train_one_epoch  every epoch    train on all training videos once
+#   evaluate         every epoch    quick single-view test ("Accuracy ... / Max accuracy" in the log)
+#   final_test       once, at end   score every test view (HMDB51: 6 per video), save scores to <output_dir>/0.txt
+#   merge            after that     average the views of each video -> the reported top-1 / top-5
+#
+# All three of train_one_epoch, evaluate and final_test turn each video into DualPath's 9 images the same way:
+#   16 frames --(temporal_input: rgb or frame differences)--> 4x4 grid (896 px) --resize--> 1 image of 224 px
+#   16 frames --(every 2nd frame)--> 8 images of 224 px
+#   1 grid + 8 frames = 9 images per video, flattened to [videos x 9, 3, 224, 224] for CLIP's encode_image.
+# (The grid code is copied three times, as in the released code: a change must be made in all three.)
+# =======================================================================================================
 
 
 def train_one_epoch(model: torch.nn.Module, criterion: torch.nn.Module,
@@ -46,38 +61,64 @@ def train_one_epoch(model: torch.nn.Module, criterion: torch.nn.Module,
 
     accum_iter = args.accum_iter
     temporal_weight = getattr(args, 'temporal_loss_weight', 0.0)
+    arrow_weight = getattr(args, 'arrow_weight', 0.0)
+    if arrow_weight > 0 and mixup_fn is not None:
+        raise ValueError('--arrow_weight does not support mixup')
 
     optimizer.zero_grad()
 
     if log_writer is not None:
         print('log_dir: {}'.format(log_writer.log_dir))
     for data_iter_step, batch in enumerate(metric_logger.log_every(data_loader, print_freq, header)):
+        # STEP 1: read the batch. samples [B=16 videos, C=3, T=16 frames, 224, 224], targets [B] class labels
         samples, targets = batch[0], batch[1]
         batch_size = samples.shape[0]
         in_channels = samples.shape[1]
         frame_size = samples.shape[3]
+        # STEP 2: layout constants. 4x4 grid; 16/16 = 1 grid image per video; spatial path takes every
+        # 16/8 = 2nd frame (8 frames)
         block_width = 4
         num_temporal_frame = int(num_frames / (block_width ** 2))
         spatial_stride = int(num_frames / 8)
         resize = transforms.Resize((frame_size, frame_size))
-        samples_t = samples
-        samples_s = samples[:, :, 0::spatial_stride, :, :]
+        # STEP 3 (only with --arrow_weight > 0), extension D (--arrow_weight > 0): add a copy of a random half of the batch with the temporal-path frames
+        # reversed; their spatial frames stay in the original order (see CLIP_custom/clip/arrow.py)
+        n_orig = batch_size
+        if arrow_weight > 0:
+            rev = torch.randperm(batch_size)[:batch_size // 2]
+            samples_s_src = torch.cat([samples, samples[rev]], 0)
+            samples = torch.cat([samples, samples[rev].flip(2)], 0)
+            batch_size = samples.shape[0]
+        else:
+            samples_s_src = samples
+        # STEP 4: split the two inputs.
+        #   temporal: the 16 frames as they are (rgb), or frame differences with --temporal_input diff (extension B)
+        #   spatial:  frames 0, 2, 4, ..., 14 of the original clip (8 real frames)
+        samples_t = temporal_input(samples, args)
+        samples_s = samples_s_src[:, :, 0::spatial_stride, :, :]
 
+        # STEP 5: build the grid (the core DualPath operation). The 16 frames are split into 4 rows of 4,
+        # placed side by side (the permute), giving one 896x896 image, resized to 224x224 (each frame a 56 px cell).
+        # Frames fill the grid row by row: 1-4 top row, 5-8 second row, ...
         samples_t = samples_t.reshape(batch_size, in_channels, num_temporal_frame, int(block_width ** 2), frame_size, frame_size)
         samples_t = samples_t.reshape(batch_size, in_channels, num_temporal_frame, block_width, block_width, frame_size, frame_size)
         samples_t = samples_t.permute(0, 1, 2, 3, 5, 4, 6)
         samples_t = samples_t.reshape(batch_size * in_channels * num_temporal_frame, block_width * frame_size, block_width * frame_size)
         samples_t = resize(samples_t).reshape(batch_size, in_channels, num_temporal_frame, frame_size, frame_size)
 
+        # STEP 6: join the 9 images per video: [B, C, 1 grid + 8 frames, 224, 224]
         samples = torch.cat([samples_t, samples_s], dim=2)
 
+        # STEP 7: to the GPU; set the learning rate once per optimizer step
+        # (linear warmup for --warmup_epochs, then cosine decay; util/lr_sched.py)
         samples = samples.to(device, non_blocking=True)
         targets = targets.to(device, non_blocking=True)
 
         if data_iter_step % accum_iter == 0:
             lr_sched.adjust_learning_rate(optimizer, data_iter_step / len(data_loader) + epoch, args)
 
-
+        # STEP 8: flatten for CLIP, which takes single images: [B x 9, C, 224, 224].
+        # model.py regroups them per video: image 1 -> temporal path, images 2-9 -> spatial path.
         if samples.shape[2] != 1:
             samples = samples.permute(0, 2, 1, 3, 4)    # B x Ts+Tt x C x W x H
             samples = samples.reshape(batch_size * (8 + num_temporal_frame), in_channels, frame_size, frame_size)
@@ -86,22 +127,41 @@ def train_one_epoch(model: torch.nn.Module, criterion: torch.nn.Module,
             samples = samples.squeeze()
 
 
+        # (mixup: main_clip.py always passes mixup_fn=None, so this is never used; it would also sit in the
+        # wrong place, after the videos were flattened into single images. Released code.)
         if mixup_fn is not None:
             samples, targets = mixup_fn(samples, targets)
 
+        # STEP 9: forward pass and loss, in mixed precision.
+        #   main loss: cross-entropy on the class scores
+        #   + temporal auxiliary loss (--temporal_loss_weight > 0)
+        #   + arrow-of-time loss (--arrow_weight > 0, extension D)
         with torch.cuda.amp.autocast():
             base_model = model.module if hasattr(model, 'module') else model
             output = base_model.encode_image(samples)
-            loss = criterion(output, targets)
+            loss = criterion(output[:n_orig], targets)          # class loss on the original videos only
             # extra loss on the temporal path alone (--temporal_loss_weight), see VisionTransformer.temporal_head
             temporal_logits = getattr(base_model.visual, 'temporal_logits', None)
             if temporal_weight > 0 and temporal_logits is not None:
-                loss_t = criterion(temporal_logits, targets)
+                loss_t = criterion(temporal_logits[:n_orig], targets)
                 metric_logger.update(loss_temporal=loss_t.item())
                 loss = loss + temporal_weight * loss_t
+            # extension D: forwards (0) or backwards (1), from the temporal feature
+            if arrow_weight > 0:
+                v = base_model.visual
+                arrow_logit = v.arrow_head(v.arrow_feat.float()).squeeze(-1)
+                arrow_target = torch.zeros(batch_size, device=arrow_logit.device)
+                arrow_target[n_orig:] = 1
+                loss_a = nn.functional.binary_cross_entropy_with_logits(arrow_logit, arrow_target)
+                metric_logger.update(loss_arrow=loss_a.item(),
+                                     arrow_acc=((arrow_logit > 0).float() == arrow_target).float().mean().item())
+                loss = loss + arrow_weight * loss_a
 
         loss_value = loss.item()
 
+        # STEP 10: backward pass with gradient accumulation. The loss is divided by accum_iter (8); gradients
+        # add up over 8 batches of 16 and the weights are updated every 8th batch only, so the effective batch
+        # is 128 while only 16 videos are in GPU memory at a time. A NaN/inf loss stops the run.
         if not math.isfinite(loss_value):
             print("Loss is {}, stopping training".format(loss_value))
             sys.exit(1)
@@ -114,6 +174,7 @@ def train_one_epoch(model: torch.nn.Module, criterion: torch.nn.Module,
 
         torch.cuda.synchronize()
 
+        # STEP 11: logging (console every print_freq batches, TensorBoard every optimizer step)
         metric_logger.update(loss=loss_value)
         min_lr = 10.
         max_lr = 0.
@@ -139,7 +200,10 @@ def train_one_epoch(model: torch.nn.Module, criterion: torch.nn.Module,
 
 
 @torch.no_grad()
-def evaluate(data_loader, model, device):
+def evaluate(data_loader, model, device, args=None):
+    # Per-epoch test: one view per video (val set: one clip, centre crop). Same input steps 4-8 as
+    # train_one_epoch, no gradients, class loss only. Returns top-1 / top-5, printed by main_clip.py.
+    # For HMDB51 and Diving-48 the val set is the test set, so "Max accuracy" over epochs is not reportable.
     criterion = torch.nn.CrossEntropyLoss()
 
     metric_logger = misc.MetricLogger(delimiter="  ")
@@ -158,7 +222,7 @@ def evaluate(data_loader, model, device):
 
         spatial_stride = int(num_frames / 8)
 
-        samples_t = images
+        samples_t = temporal_input(images, args)
         samples_s = images[:, :, 0::spatial_stride, :, :]
 
         samples_t = samples_t.reshape(batch_size, in_channels, num_temporal_frame, int(block_width ** 2), frame_size, frame_size)
@@ -203,6 +267,10 @@ def evaluate(data_loader, model, device):
 
 @torch.no_grad()
 def final_test(data_loader, model, device, file, args):
+    # Final test: every video appears test_num_segment x test_num_crop times (HMDB51: 2 clips x 3 crops = 6
+    # views). Same input steps 4-8 as train_one_epoch. Writes one line per view to `file` (<output_dir>/0.txt):
+    #   <video name> [51 class scores] <label> <clip number> <crop number>
+    # The first line holds the accuracy of the last batch only; merge() skips it.
     criterion = torch.nn.CrossEntropyLoss()
 
     metric_logger = misc.MetricLogger(delimiter="  ")
@@ -230,7 +298,7 @@ def final_test(data_loader, model, device, file, args):
 
         spatial_stride = int(num_frames / 8)
 
-        samples_t = images
+        samples_t = temporal_input(images, args)
         samples_s = images[:, :, 0::spatial_stride, :, :]
 
         samples_t = samples_t.reshape(batch_size, image_channel, num_temporal_frame, int(block_width ** 2), image_size, image_size)
@@ -289,6 +357,9 @@ def final_test(data_loader, model, device, file, args):
 
 
 def merge(eval_path, num_tasks, is_hmdb=False):
+    # Reported result: read the per-view scores from final_test, group them by video (a repeated view is kept
+    # once), average each video's views (raw scores, no softmax) and take the top class (compute_video).
+    # Returns the % of videos correct: the "Accuracy of the network on the ... test videos" line.
     dict_feats = {}
     dict_label = {}
     dict_pos = {}
@@ -344,6 +415,8 @@ def compute_video_hmdb(lst):
     i, video_id, data, label = lst
     feat = [x for x in data]
     feat = np.mean(feat, axis=0)
+    # NOTE (released code): if anything below fails, the video is counted as CORRECT (top1 = top5 = 1.0).
+    # Nothing fails in normal runs, so reported results are not affected, but a failure would be hidden.
     try:
         pred = np.argmax(feat)
         top1 = (int(pred) == int(label)) * 1.0

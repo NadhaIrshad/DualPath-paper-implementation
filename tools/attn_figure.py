@@ -150,6 +150,8 @@ def main():
     p.add_argument('--nb_classes', type=int, default=51)
     p.add_argument('--num_frames', type=int, default=16)
     p.add_argument('--sampling_rate', type=int, default=4)
+    p.add_argument('--temporal_sampling', default='random_rate', choices=['random_rate', 'fixed'],
+                   help="as in training: with 'fixed', videos shorter than num_frames*sampling_rate are spread evenly")
     p.add_argument('--device', default='cuda')
     p.add_argument('--head_fusion', default='mean', choices=['mean', 'max'])
     p.add_argument('--discard_ratio', type=float, default=0.0)
@@ -164,7 +166,8 @@ def main():
     key = {'last': 'maps_last', 'rollout': 'maps_roll', 'similarity': 'maps_sim'}
 
     for video in args.video:
-        clip_t, n, fps = iv.load_clip(video, args.num_frames, args.sampling_rate)
+        clip_t, n, fps = iv.load_clip(video, args.num_frames, args.sampling_rate,
+                                     spread_short=args.temporal_sampling == 'fixed')
         res = ep.run_model(args, clip_t)
         crops = [ep.to_bgr(clip_t[:, i]) for i in range(clip_t.shape[1])]
 

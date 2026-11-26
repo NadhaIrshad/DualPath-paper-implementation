@@ -179,7 +179,9 @@ def get_args_parser():
     parser.add_argument('--test_num_segment', type=int, default=3)
     parser.add_argument('--test_num_crop', type=int, default=1)
     parser.add_argument('--input_size', default=224, type=int, help='videos input size')
-    parser.add_argument('--reprob', default=0.0, type=float, help='random erase probability')
+    parser.add_argument('--reprob', default=None, type=float,
+                        help='random erase probability; default: the dataset\'s own value set in main() '
+                             '(HMDB51 0.5, Diving48 0, SSV2 0.1, K400 0). Pass 0 to switch erasing off.')
     parser.add_argument('--remode', default='pixel', type=str, help='random erase mode')
     parser.add_argument('--recount', default=56, type=int, help='maximum block size of erased region')
     parser.add_argument('--aa', default='rand', type=str, help='random augmentation type')
@@ -208,6 +210,13 @@ def get_args_parser():
     parser.add_argument('--lateral_blocks', default='3,6,9', type=str,
                         help="comma-separated blocks (1-12) after which the lateral connections run. After block 12 only "
                              "the [CLS] part has an effect, because the patch tokens are not used after the last block")
+    # extension B (temporal_input.py): what the temporal path's grid is made of
+    parser.add_argument('--temporal_input', default='rgb', choices=['rgb', 'diff', 'mix'],
+                        help="rgb: frames (released model); diff: frame differences; mix: frame + difference")
+    parser.add_argument('--diff_scale', default=2.0, type=float, help='multiplier of the frame differences')
+    # extension D (CLIP_custom/clip/arrow.py): arrow-of-time head on the temporal feature
+    parser.add_argument('--arrow_weight', default=0.0, type=float,
+                        help='>0 adds reversed copies of half of each batch and a forwards/backwards loss with this weight')
     parser.add_argument('--fusion', default='concat', choices=['concat', 'gate'],
                         help="'concat': released [temporal | spatial] head input; 'gate': learned per-video path weights")
     parser.add_argument('--temporal_loss_weight', default=0.0, type=float,
@@ -239,6 +248,17 @@ class LabelSmoothLoss(torch.nn.Module):
 
 
 def main(args):
+    # Entry point for training and testing. The steps, in order:
+    #   STEP 1  read the settings (get_args_parser, called at the bottom of this file)
+    #   STEP 2  per-dataset overrides (class count, random erasing, test views)
+    #   STEP 3  build the train / val / test datasets      -> datasets/video_datasets.py, datasets/kinetics.py
+    #   STEP 4  build the data loaders
+    #   STEP 5  build the model (+ optional extensions)    -> CLIP_custom/clip/clip.py, model.py, lateral.py, arrow.py
+    #   STEP 6  learning rate and effective batch size
+    #   STEP 7  optimizer and loss
+    #   STEP 8  resume from a checkpoint (and --eval: test only, then stop)
+    #   STEP 9  epoch loop: train, save, per-epoch test     -> engine_finetune_clip.train_one_epoch / evaluate
+    #   STEP 10 final 6-view test and merge (the reported number) -> engine_finetune_clip.final_test / merge
     if args.log_dir is None:
         args.log_dir = args.output_dir
     misc.init_distributed_mode(args)
@@ -256,25 +276,47 @@ def main(args):
 
     cudnn.benchmark = True
 
+    # ---------------------------------------------------------------------------------------------------
+    # STEP 2: per-dataset overrides. These run AFTER the settings are printed above, so the final values
+    # are printed again at the end of this step. The random-erase probability is the dataset's own value
+    # unless --reprob was given (before 2026-11-26 it was always overwritten, so --reprob had no effect).
+    # ---------------------------------------------------------------------------------------------------
+    reprob_given = args.reprob is not None
     if args.data_set == 'SSV2':
         args.nb_classes = 174
-        args.reprob = 0.1
+        dataset_reprob = 0.1
         args.test_num_segment = 1
         args.test_num_crop = 3
     elif args.data_set == 'K400':
         args.nb_classes = 400
-        args.reprob = 0.0
+        dataset_reprob = 0.0
         args.test_num_segment = 3
         args.test_num_crop = 1
     elif args.data_set == 'HMDB51':
         args.nb_classes = 51
-        args.reprob = 0.5
+        dataset_reprob = 0.5
     elif args.data_set == 'Diving48':
         args.nb_classes = 48
-        args.reprob = 0.1
-        args.test_num_segment = 3
+        # paper Table A1 for Diving-48: no random erasing, 1 x 1 test views
+        # (the released code had reprob 0.1 and 3 test segments)
+        dataset_reprob = 0.0
+        args.test_num_segment = 1
+        args.test_num_crop = 1
     else:
         raise ValueError(args.data_set)
+    if not reprob_given:
+        args.reprob = dataset_reprob
+    print('settings after the dataset overrides: nb_classes=%d, reprob=%s (%s), recount=%d, remode=%s, '
+          'test views=%d x %d' % (args.nb_classes, args.reprob, 'from --reprob' if reprob_given else 'dataset default',
+                                  args.recount, args.remode, args.test_num_segment, args.test_num_crop))
+
+    # ---------------------------------------------------------------------------------------------------
+    # STEP 3: datasets.
+    #   train  random clip + augmentation per video (frame gap: --sampling_rate / --temporal_sampling)
+    #   val    one clip per video, centre crop, used for the per-epoch test (single view)
+    #   test   every video repeated test_num_segment x test_num_crop times (HMDB51: 2 x 3 = 6 views)
+    # For HMDB51 and Diving-48, val and test are the same videos (there is no separate validation set).
+    # ---------------------------------------------------------------------------------------------------
     dataset_train, _ = build_dataset(is_train=True, test_mode=False, args=args)
     dataset_val, _ = build_dataset(is_train=False, test_mode=False, args=args)
     dataset_test, _ = build_dataset(is_train=False, test_mode=True, args=args)
@@ -307,6 +349,10 @@ def main(args):
     else:
         log_writer = None
 
+    # ---------------------------------------------------------------------------------------------------
+    # STEP 4: data loaders. Each batch holds --batch_size videos of shape [C, 16 frames, 224, 224];
+    # the engine turns each video into 1 grid image + 8 frames (9 images) before the model.
+    # ---------------------------------------------------------------------------------------------------
     data_loader_train = torch.utils.data.DataLoader(
         dataset_train, sampler=sampler_train,
         batch_size=args.batch_size,
@@ -331,7 +377,14 @@ def main(args):
         drop_last=False
     )
 
-    # fine-tuning configs
+    # ---------------------------------------------------------------------------------------------------
+    # STEP 5: model. CLIP ViT-B/16 with DualPath adapters (--adapter, --temporal_pos).
+    # num_frame = 16/16 grid image + 8 spatial frames = 9 images per video.
+    # clip.load also freezes every pretrained CLIP weight (model.py, end of build_model): only adapters,
+    # the head, the class token, the positional embeddings and temporal_pos_scale are trained.
+    # Extensions are attached afterwards through hooks, so model.py itself is unchanged by them.
+    # (tuning_config below belongs to other adapter methods (AdaptFormer, VPT) and is not used by DualPath.)
+    # ---------------------------------------------------------------------------------------------------
     tuning_config = EasyDict(
         # AdaptFormer
         ffn_adapt=args.ffn_adapt,
@@ -355,6 +408,9 @@ def main(args):
         from CLIP_custom.clip.lateral import add_extension
         add_extension(model, lateral=args.lateral, fusion=args.fusion,
                       blocks=[int(b) for b in args.lateral_blocks.split(',') if b.strip()])
+    if args.arrow_weight > 0:
+        from CLIP_custom.clip.arrow import add_arrow
+        add_arrow(model)
 
     if args.fulltune:
         for name, p in model.named_parameters():
@@ -376,6 +432,12 @@ def main(args):
 
     print('number of whole params (M): %.2f' % (n_parameters / 1.e6))
 
+    # ---------------------------------------------------------------------------------------------------
+    # STEP 6: learning rate. Effective batch = batch_size x accum_iter x GPUs (ours: 16 x 8 x 1 = 128).
+    # --lr is used as given; without it, lr = blr x effective batch / 256.
+    # The schedule (linear warmup, then cosine decay to min_lr) is applied every step in
+    # engine_finetune_clip.train_one_epoch via util/lr_sched.py.
+    # ---------------------------------------------------------------------------------------------------
     eff_batch_size = args.batch_size * args.accum_iter * misc.get_world_size()
 
     if args.lr is None:  # only base_lr is specified
@@ -390,6 +452,12 @@ def main(args):
     if args.distributed:
         model = torch.nn.parallel.DistributedDataParallel(model, device_ids=[args.gpu])
         model_without_ddp = model.module
+
+    # ---------------------------------------------------------------------------------------------------
+    # STEP 7: optimizer and loss. AdamW over the trainable parameters only, with --weight_decay.
+    # Plain cross-entropy (LabelSmoothLoss above is defined but not used). Extra losses (temporal
+    # auxiliary loss, arrow loss) are added inside train_one_epoch.
+    # ---------------------------------------------------------------------------------------------------
     optimizer = construct_optimizer(model_without_ddp, args)
     print(optimizer)
     loss_scaler = NativeScaler()
@@ -398,6 +466,10 @@ def main(args):
 
     print("criterion = %s" % str(criterion))
 
+    # ---------------------------------------------------------------------------------------------------
+    # STEP 8: resume. --resume loads a checkpoint (model, optimizer, epoch). With --eval, only the final
+    # test (STEP 10) is run on that checkpoint, then the script stops.
+    # ---------------------------------------------------------------------------------------------------
     misc.load_model(args=args, model_without_ddp=model_without_ddp, optimizer=optimizer, loss_scaler=loss_scaler)
 
     if args.eval:
@@ -419,6 +491,13 @@ def main(args):
     start_time = time.time()
     max_accuracy = 0.0
 
+    # ---------------------------------------------------------------------------------------------------
+    # STEP 9: epoch loop.
+    #   train_one_epoch  builds the grid + 8 frames per video, forward, loss, backward, lr schedule
+    #   save_model       every --save_freq epochs and after the last one
+    #   evaluate         single-view test on the val set. "Max accuracy" is the best of these; for HMDB51
+    #                    and Diving-48 the val set is the test set, so it is not a reportable number.
+    # ---------------------------------------------------------------------------------------------------
     for epoch in range(args.start_epoch, args.epochs):
         if args.distributed:
             data_loader_train.sampler.set_epoch(epoch)
@@ -435,7 +514,7 @@ def main(args):
                 args=args, model=model, model_without_ddp=model_without_ddp, optimizer=optimizer,
                 loss_scaler=loss_scaler, epoch=epoch)
 
-        test_stats = evaluate(data_loader_val, model, device)
+        test_stats = evaluate(data_loader_val, model, device, args=args)
         print(f"Accuracy of the network on the {len(dataset_val)} test images: {test_stats['acc1']:.1f}%")
         max_accuracy = max(max_accuracy, test_stats["acc1"])
         print(f'Max accuracy: {max_accuracy:.2f}%')
@@ -456,6 +535,11 @@ def main(args):
             with open(os.path.join(args.output_dir, "log.txt"), mode="a", encoding="utf-8") as f:
                 f.write(json.dumps(log_stats) + "\n")
 
+    # ---------------------------------------------------------------------------------------------------
+    # STEP 10: final test, with the model from the last epoch. final_test scores every view
+    # (HMDB51: 1,530 videos x 6 views = 9,180) and writes the scores to <output_dir>/0.txt; merge averages
+    # the views of each video and takes the top class. Its "Top-1" line is the number we report.
+    # ---------------------------------------------------------------------------------------------------
     preds_file = os.path.join(args.output_dir, str(global_rank) + '.txt')
     test_stats = final_test(data_loader_test, model, device, preds_file, args)
     if args.distributed:
@@ -475,6 +559,7 @@ def main(args):
 
 
 if __name__ == '__main__':
+    # STEP 1: read the command-line settings, create the output folder, run main()
     args = get_args_parser()
     args = args.parse_args()
     if args.output_dir:
